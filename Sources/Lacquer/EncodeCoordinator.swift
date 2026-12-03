@@ -9,8 +9,8 @@ final class EncodeCoordinator: ObservableObject {
     @Published var jobs: [EncodeJob] = []
     @Published var runningJobID: UUID?
     @Published var log: String = ""
-    @Published var settings = EncodeSettings.load() {
-        didSet { if settings != oldValue { settings.save() } }
+    @Published var settings: EncodeSettings {
+        didSet { if settings != oldValue { settings.save(to: defaults) } }
     }
     @Published var errorMessage: String?
     /// Headline for the alert showing `errorMessage`.
@@ -23,6 +23,15 @@ final class EncodeCoordinator: ObservableObject {
     /// Files being probed right now, so the same file added twice at once
     /// (Open With plus a drop) becomes one job.
     private var loading: Set<URL> = []
+
+    /// Where settings are loaded from and saved to. Snapshot and tests pass
+    /// their own suite so they never touch the user's preferences.
+    let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.settings = EncodeSettings.load(from: defaults)
+    }
 
     var isRunning: Bool { runTask != nil }
     var hasPendingJobs: Bool { jobs.contains { $0.status == .pending } }

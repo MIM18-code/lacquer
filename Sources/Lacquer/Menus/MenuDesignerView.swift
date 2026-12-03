@@ -22,15 +22,18 @@ struct MenuDesignerView: View {
     /// `hdrTransfer`: the film's PQ/HLG transfer when its stills need
     /// tonemapping (only pass it when the ffmpeg can tonemap).
     /// `deinterlace`: true when the master is interlaced, so stills aren't combed.
+    /// `offline`: stills and pages from somewhere other than ffmpeg; `--snapshot` uses it.
     init(template: Binding<MenuTemplate>, film: URL, chapters: [Double], ffmpeg: URL, hasSubtitles: Bool,
-         hdrTransfer: String? = nil, deinterlace: Bool = false) {
+         hdrTransfer: String? = nil, deinterlace: Bool = false, offline: MenuDesignerModel.OfflineSource? = nil) {
         _template = template
         self.film = film
         self.chapters = chapters
         self.ffmpeg = ffmpeg
         self.hasSubtitles = hasSubtitles
         _model = StateObject(wrappedValue: MenuDesignerModel(ffmpeg: ffmpeg, hdrTransfer: hdrTransfer,
-                                                                    deinterlace: deinterlace))
+                                                             deinterlace: deinterlace,
+                                                             pageRenderer: offline?.renderPage,
+                                                             offline: offline))
     }
 
     private var request: RenderRequest {
@@ -474,9 +477,19 @@ final class MenuDesignerModel: ObservableObject {
     typealias PageRenderer = @Sendable (Int, MenuTemplate, URL, [Double], Bool) async throws -> MenuPage
     private let pageRenderer: PageRenderer?
 
-    init(ffmpeg: URL, hdrTransfer: String? = nil, deinterlace: Bool = false, pageRenderer: PageRenderer? = nil) {
+    /// Everything the designer would otherwise ask ffmpeg for.
+    struct OfflineSource {
+        var renderPage: PageRenderer
+        var duration: Double
+        var frame: CGImage
+    }
+    private let offline: OfflineSource?
+
+    init(ffmpeg: URL, hdrTransfer: String? = nil, deinterlace: Bool = false, pageRenderer: PageRenderer? = nil,
+         offline: OfflineSource? = nil) {
         renderer = MenuRenderer(ffmpeg: ffmpeg, hdrTransfer: hdrTransfer, deinterlace: deinterlace)
         self.pageRenderer = pageRenderer
+        self.offline = offline
     }
 
     // MARK: Rendering
@@ -539,10 +552,12 @@ final class MenuDesignerModel: ObservableObject {
     }
 
     func loadDuration(film: URL) async {
+        if let offline { duration = offline.duration; return }
         duration = await renderer.duration(of: film)
     }
 
     func loadFramePreview(film: URL, seconds: Double) async {
+        if let offline { framePreview = offline.frame; return }
         do { try await Task.sleep(nanoseconds: 120_000_000) } catch { return }
         if let image = try? await renderer.previewFrame(film: film, at: seconds) {
             framePreview = image
