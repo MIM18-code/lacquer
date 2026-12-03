@@ -32,9 +32,10 @@ enum Snapshot {
         let scenes: [Scene] = [
             Scene(name: "empty", size: main, appearances: both),
             Scene(name: "queue", size: main, appearances: both, setup: populate),
-            Scene(name: "queue-min", size: minimum, appearances: both, setup: populate),
+            Scene(name: "queue-min", size: minimum, appearances: both, setup: { populate($0); expandFirstWaiting($0) }),
             Scene(name: "queue-m2ts", size: main, appearances: [("light", .aqua)], setup: {
                 populate($0)
+                expandFirstWaiting($0)
                 $0.settings.outputMode = .m2tsOnly
             }),
             Scene(name: "menu", size: NSSize(width: 1180, height: 760), appearances: both, setup: populate, menu: true)
@@ -215,6 +216,14 @@ enum Snapshot {
 
     // MARK: - Sample queue
 
+    /// Opens Behind the Scenes, which has a subtitle and a menu, to show the
+    /// row controls.
+    private static func expandFirstWaiting(_ c: EncodeCoordinator) {
+        guard let i = c.jobs.firstIndex(where: { $0.status == .pending }) else { return }
+        c.jobs[i].menu = .suggested(forFilm: c.jobs[i].inputURL, duration: c.jobs[i].mediaInfo.duration)
+        c.expandedJobIDs.insert(c.jobs[i].id)
+    }
+
     private static func populate(_ c: EncodeCoordinator) {
         func stream(_ i: Int, ch: Int, layout: String) -> AudioStreamInfo {
             AudioStreamInfo(ffmpegIndex: i, codec: "pcm_s24le", channels: ch, layout: layout)
@@ -226,7 +235,7 @@ enum Snapshot {
         let short = MediaInfo(duration: 1270, width: 1920, height: 1080, videoCodec: "prores", frameRate: 25,
                               audioStreams: [stream(1, ch: 6, layout: "5.1")], sourceIsInterlaced: false,
                               colorTransfer: "arib-std-b67")
-        let epic = MediaInfo(duration: 14_400, width: 1920, height: 1080, videoCodec: "prores", frameRate: 24,
+        let epic = MediaInfo(duration: 22_200, width: 1920, height: 1080, videoCodec: "prores", frameRate: 24,
                              audioStreams: [stream(1, ch: 6, layout: "5.1")], sourceIsInterlaced: false)
         let done = MediaInfo(duration: 840, width: 1920, height: 1080, videoCodec: "prores", frameRate: 24,
                              audioStreams: [stream(1, ch: 2, layout: "stereo")], sourceIsInterlaced: false)

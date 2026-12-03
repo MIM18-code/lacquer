@@ -18,6 +18,8 @@ final class EncodeCoordinator: ObservableObject {
     @Published var tools: ExternalTools?
     @Published var capabilities: BluRayEncoder.Capabilities = .none
     @Published private(set) var stopRequested = false
+    /// Queue rows showing their format, audio, subtitle and menu controls.
+    @Published var expandedJobIDs: Set<UUID> = []
 
     private var runTask: Task<Void, Never>?
     /// Files being probed right now, so the same file added twice at once
@@ -182,9 +184,14 @@ final class EncodeCoordinator: ObservableObject {
 
     // MARK: - Queue management
 
+    func toggleExpanded(_ id: UUID) {
+        if expandedJobIDs.contains(id) { expandedJobIDs.remove(id) } else { expandedJobIDs.insert(id) }
+    }
+
     func removeJob(_ job: EncodeJob) {
         guard job.status != .running else { return }
         jobs.removeAll { $0.id == job.id }
+        expandedJobIDs.remove(job.id)
     }
 
     func retry(_ job: EncodeJob) {
