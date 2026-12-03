@@ -97,6 +97,7 @@ final class SavedQueueTests: XCTestCase {
 
         let before = EncodeCoordinator(defaults: defaults, queueFile: queueFile)
         before.tools = tools
+        await before.restoreQueue()   // no file yet: saving may start
         await before.loadInputs(films)
         XCTAssertEqual(before.jobs.count, 2)
         var menu = MenuTemplate.suggested(forFilm: films[0], duration: 1)
@@ -121,5 +122,144 @@ final class SavedQueueTests: XCTestCase {
         XCTAssertEqual(missing.jobs.count, 1)
         XCTAssertEqual(missing.errorTitle, "1 disc wasn't restored")
         XCTAssertTrue(missing.errorMessage?.contains("Second Cut.mov") ?? false)
+    }
+
+    // MARK: Write gating, offline drives, Stop and Quit
+
+    private func scratch() throws -> (dir: URL, defaults: UserDefaults, cleanup: () -> Void) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lacquer-queue-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let suite = "lacquer.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        return (dir, defaults, {
+            try? FileManager.default.removeItem(at: dir)
+            defaults.removePersistentDomain(forName: suite)
+        })
+    }
+
+    private var fakeTools: ExternalTools {
+        let t = URL(fileURLWithPath: "/usr/bin/true")
+        return ExternalTools(ffmpeg: t, ffprobe: t, tsMuxeR: t)
+    }
+
+    @MainActor
+    func testNothingIsSavedUntilTheSavedQueueWasRead() async throws {
+        let (dir, defaults, cleanup) = try scratch()
+        defer { cleanup() }
+        let queueFile = dir.appendingPathComponent("queue.json")
+        let entry = try XCTUnwrap(SavedJob(EncodeJob(inputURL: URL(fileURLWithPath: "/Films/Kept.mov"),
+                                                     mediaInfo: sixMonoInfo())))
+        let original = try JSONEncoder().encode([entry])
+        try original.write(to: queueFile)
+
+        // The tools were never found, so the restore can't run.
+        let c = EncodeCoordinator(defaults: defaults, queueFile: queueFile)
+        await c.restoreQueue()
+        XCTAssertFalse(c.queueLoaded)
+        c.jobs = [EncodeJob(inputURL: URL(fileURLWithPath: "/Films/Other.mov"), mediaInfo: sixMonoInfo())]
+        c.saveQueueNow()
+        XCTAssertEqual(try Data(contentsOf: queueFile), original)
+
+        // With no file at all, saving starts once the restore has looked.
+        let fresh = dir.appendingPathComponent("fresh.json")
+        let d = EncodeCoordinator(defaults: defaults, queueFile: fresh)
+        d.jobs = c.jobs
+        d.saveQueueNow()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fresh.path))
+        await d.restoreQueue()
+        XCTAssertTrue(d.queueLoaded)
+        let saved = try JSONDecoder().decode([SavedJob].self, from: Data(contentsOf: fresh))
+        XCTAssertEqual(saved.map(\.inputPath), ["/Films/Other.mov"])
+    }
+
+    @MainActor
+    func testMastersOnADisconnectedDriveStayInTheSavedQueue() async throws {
+        let (dir, defaults, cleanup) = try scratch()
+        defer { cleanup() }
+        let queueFile = dir.appendingPathComponent("queue.json")
+        let offlinePath = "/Volumes/Lacquer Test \(UUID().uuidString)/Night Ferry.mov"
+        var offlineJob = EncodeJob(inputURL: URL(fileURLWithPath: offlinePath), mediaInfo: sixMonoInfo())
+        offlineJob.subtitleLanguageCode = "fre"
+        let offline = try XCTUnwrap(SavedJob(offlineJob))
+        // On a disk that's here, so it was moved or deleted: dropped.
+        let gone = try XCTUnwrap(SavedJob(EncodeJob(inputURL: dir.appendingPathComponent("Deleted.mov"),
+                                                    mediaInfo: sixMonoInfo())))
+        try JSONEncoder().encode([offline, gone]).write(to: queueFile)
+        XCTAssertTrue(EncodeCoordinator.isOnDisconnectedVolume(URL(fileURLWithPath: offlinePath)))
+        XCTAssertFalse(EncodeCoordinator.isOnDisconnectedVolume(dir.appendingPathComponent("Deleted.mov")))
+
+        let c = EncodeCoordinator(defaults: defaults, queueFile: queueFile)
+        c.tools = fakeTools
+        await c.restoreQueue()
+        XCTAssertTrue(c.jobs.isEmpty)
+        XCTAssertEqual(c.errorTitle, "2 discs weren't restored")
+        XCTAssertTrue(c.errorMessage?.contains("isn't connected: Night Ferry.mov") ?? false)
+        XCTAssertTrue(c.errorMessage?.contains("missing: Deleted.mov") ?? false)
+
+        var saved = try JSONDecoder().decode([SavedJob].self, from: Data(contentsOf: queueFile))
+        XCTAssertEqual(saved, [offline])
+
+        // Later saves keep it too, after the discs in the window.
+        c.jobs = [EncodeJob(inputURL: URL(fileURLWithPath: "/Films/New.mov"), mediaInfo: sixMonoInfo())]
+        c.saveQueueNow()
+        saved = try JSONDecoder().decode([SavedJob].self, from: Data(contentsOf: queueFile))
+        XCTAssertEqual(saved.map(\.inputPath), ["/Films/New.mov", offlinePath])
+    }
+
+    @MainActor
+    func testStopConfirmedForOneDiscLeavesTheNextOneRunning() {
+        let c = EncodeCoordinator(defaults: UserDefaults(suiteName: "lacquer.tests.\(UUID().uuidString)")!)
+        var first = EncodeJob(inputURL: URL(fileURLWithPath: "/Films/A.mov"), mediaInfo: sixMonoInfo())
+        first.status = .running
+        first.progress = 0.6
+        let second = EncodeJob(inputURL: URL(fileURLWithPath: "/Films/B.mov"), mediaInfo: sixMonoInfo())
+        c.jobs = [first, second]
+        c.runningJobID = first.id
+        let run = Task<Void, Never> { try? await Task.sleep(nanoseconds: 60_000_000_000) }
+        c.runTask = run
+        defer { run.cancel() }
+
+        // A finishes and B starts while the alert is up.
+        var asked: [UUID] = []
+        c.confirmStop = { [unowned c] job in
+            asked.append(job.id)
+            c.jobs[0].status = .done
+            c.jobs[1].status = .running
+            c.jobs[1].progress = 0.01
+            c.runningJobID = c.jobs[1].id
+            return true
+        }
+        c.requestStop()
+        XCTAssertEqual(asked, [first.id])
+        XCTAssertFalse(c.stopRequested)
+        XCTAssertFalse(run.isCancelled)
+
+        // Confirmed while the same disc is still encoding: it stops.
+        c.jobs[1].progress = 0.5
+        c.confirmStop = { _ in true }
+        c.requestStop()
+        XCTAssertTrue(c.stopRequested)
+        XCTAssertTrue(run.isCancelled)
+    }
+
+    @MainActor
+    func testQuitAfterStopKeepsTheDiscStopped() async {
+        let c = EncodeCoordinator(defaults: UserDefaults(suiteName: "lacquer.tests.\(UUID().uuidString)")!)
+        var job = EncodeJob(inputURL: URL(fileURLWithPath: "/Films/A.mov"), mediaInfo: sixMonoInfo())
+        job.status = .running
+        c.jobs = [job]
+        c.runningJobID = job.id
+        c.runTask = Task<Void, Never> { try? await Task.sleep(nanoseconds: 60_000_000_000) }
+        c.stop()
+        await c.stopForQuit()
+        XCTAssertNil(c.interruptedByQuit)
+
+        // Quit with no earlier Stop marks the disc to run again.
+        let d = EncodeCoordinator(defaults: UserDefaults(suiteName: "lacquer.tests.\(UUID().uuidString)")!)
+        d.jobs = [job]
+        d.runningJobID = job.id
+        d.runTask = Task<Void, Never> { try? await Task.sleep(nanoseconds: 60_000_000_000) }
+        await d.stopForQuit()
+        XCTAssertEqual(d.interruptedByQuit, job.id)
     }
 }

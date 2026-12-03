@@ -66,7 +66,7 @@ ffmpeg prints "corrupt input packet" on every tsMuxeR M2TS. This is a false alar
 
 ## Polish pass 2026-12
 
-Branch `polish/ui-2026-12`, not merged. UI, coordinator and Snapshot only; the pipeline, writers, menu planner and renderer are untouched. Tests: 96 before, 106 after (Notifier message builder and bundle gate, SavedJob round trip and audio fallback, a save-then-restore through two coordinators with real ffprobe).
+Branch `polish/ui-2026-12`, not merged. UI, coordinator and Snapshot only; the pipeline, writers, menu planner and renderer are untouched. Tests: 96 before, 110 after (Notifier message builder and bundle gate, SavedJob round trip and audio fallback, a save-then-restore through two coordinators with real ffprobe, queue-file write gating, offline-drive entries kept, Stop confirmed for a disc that has since finished, Quit after Stop).
 
 **What changed**
 
@@ -79,7 +79,7 @@ Branch `polish/ui-2026-12`, not merged. UI, coordinator and Snapshot only; the p
 - Menu designer: dark stage in both appearances, a checkmark Play row, Done in a bottom bar. In M2TS mode a row's Menu cell says menus need a BDMV folder or ISO (the menu stays on the job).
 - A notification when the queue ends ("Disc ready: Night Ferry", "3 discs done, 1 failed"), only from a bundled app and only when Lacquer isn't in front. The Dock badge counts discs left, then failures until the app is activated.
 - Stop (toolbar, footer, ⌘.) asks "Stop and delete the partial disc?" past 5%, Keep Encoding as default. Quit keeps its own confirmation.
-- The queue is saved to `~/Library/Application Support/Lacquer/queue.json` and restored at launch (change 16). Finished discs aren't saved; a disc that was encoding at quit or crash comes back waiting; missing masters are listed in one alert.
+- The queue is saved to `~/Library/Application Support/Lacquer/queue.json` and restored at launch (change 16). Finished discs aren't saved; a disc that was encoding at quit or crash comes back waiting; missing masters are listed in one alert. Restored discs appear together once every probe is done; Start waits and files added meanwhile go in after them. Nothing is written until the saved queue has been read (or found absent), so a launch without tools can't empty it. A master on an unmounted `/Volumes/<name>` drive stays in the file for a later launch; one on a mounted disk that's gone is dropped.
 - `--snapshot` renders the real titlebar and toolbar, uses fixed settings in `com.mindinmotion.lacquer.snapshot`, and asks AppKit for the active-window look through private `NSWindow` hooks (snapshot only, skipped when absent) so controls draw in their real colours.
 
 **Spec deviations**

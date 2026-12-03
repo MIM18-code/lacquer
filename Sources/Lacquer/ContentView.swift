@@ -135,6 +135,7 @@ struct ContentView: View {
     private var startBlockedReason: String? {
         if coordinator.tools == nil { return "The encoding tools weren't found." }
         if coordinator.isRunning { return "Already encoding." }
+        if coordinator.isRestoring { return "Bringing back the saved queue…" }
         if !coordinator.hasPendingJobs {
             return coordinator.jobs.isEmpty ? "Add a master first." : "Nothing is waiting. Retry a failed disc to run it again."
         }
@@ -703,6 +704,19 @@ struct DiscBadge: View {
 
 // MARK: - Job row
 
+/// A fixed "now" for the running row's elapsed and remaining time. Only
+/// `--snapshot` sets it, so its renders don't depend on the clock.
+private struct FixedNowKey: EnvironmentKey {
+    static let defaultValue: Date? = nil
+}
+
+extension EnvironmentValues {
+    var fixedNow: Date? {
+        get { self[FixedNowKey.self] }
+        set { self[FixedNowKey.self] = newValue }
+    }
+}
+
 struct JobRow: View {
     let job: EncodeJob
     let plan: EncodePlan
@@ -729,6 +743,7 @@ struct JobRow: View {
     var onRevealSource: () -> Void = {}
 
     @State private var isHovered = false
+    @Environment(\.fixedNow) private var fixedNow
 
     /// ISO 639-2/B 3-letter codes for the languages a duplication-house disc
     /// is most likely to ship with. Players that filter subtitle tracks by
@@ -879,7 +894,7 @@ struct JobRow: View {
                     Text(job.stage.rawValue)
                         .font(.callout)
                 }
-                Text(timingText(now: context.date))
+                Text(timingText(now: fixedNow ?? context.date))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()

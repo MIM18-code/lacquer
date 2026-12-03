@@ -69,7 +69,8 @@ struct LacquerApp: App {
             CommandMenu("Queue") {
                 Button("Start") { coordinator.start() }
                     .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(!coordinator.hasPendingJobs || coordinator.isRunning || coordinator.tools == nil)
+                    .disabled(!coordinator.hasPendingJobs || coordinator.isRunning || coordinator.tools == nil
+                              || coordinator.isRestoring)
                 Button("Stop") { coordinator.requestStop() }
                     .keyboardShortcut(".", modifiers: .command)
                     .disabled(!coordinator.isRunning)
@@ -139,10 +140,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard !replied.swap(true) else { return }
             NSApp.reply(toApplicationShouldTerminate: true)
         }
-        coordinator.interruptedByQuit = coordinator.runningJobID
         Task { @MainActor in
-            await coordinator.stopAndWait()
-            coordinator.saveQueueNow()
+            await coordinator.stopForQuit()
             replyOnce()
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) {

@@ -548,8 +548,10 @@ enum Features {
     /// can turn the feature off in one place; `defaults write
     /// com.mindinmotion.lacquer disableDiscMenus -bool YES` hides it locally.
     static var discMenus: Bool {
-        !UserDefaults.standard.bool(forKey: "disableDiscMenus")
+        discMenusOverride ?? !UserDefaults.standard.bool(forKey: "disableDiscMenus")
     }
+    /// Set by `--snapshot` so its renders don't depend on the local preference.
+    static var discMenusOverride: Bool?
 }
 
 // MARK: - Job

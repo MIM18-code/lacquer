@@ -71,7 +71,9 @@ enum Notifier {
 
     /// The number on the Dock icon; nil or zero clears it.
     static func setBadge(_ count: Int?) {
+        // NSApp is nil in a process that never started an app (unit tests).
+        guard let app = NSApp else { return }
         let label = count.flatMap { $0 > 0 ? String($0) : nil }
-        if NSApp.dockTile.badgeLabel != label { NSApp.dockTile.badgeLabel = label }
+        if app.dockTile.badgeLabel != label { app.dockTile.badgeLabel = label }
     }
 }

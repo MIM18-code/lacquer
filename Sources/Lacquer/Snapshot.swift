@@ -8,10 +8,19 @@ import SwiftUI
 ///
 /// Settings come from a scratch defaults suite with fixed values, so the
 /// renders are the same on every Mac and the user's own preferences are
-/// never read or written.
+/// never read or written. Tools aren't looked up, menus are always on, and
+/// the running disc's elapsed time is measured from a fixed date.
+///
+/// Prints each PNG it wrote; exits 1 if any scene couldn't be written.
 @MainActor
 enum Snapshot {
     static let suiteName = "com.mindinmotion.lacquer.snapshot"
+    /// "Now" for every render (2026-10-24 12:00 UTC).
+    static let referenceDate = Date(timeIntervalSince1970: 1_792_843_200)
+
+    private struct Failure: LocalizedError {
+        var errorDescription: String?
+    }
 
     private struct Scene {
         var name: String
@@ -24,7 +33,13 @@ enum Snapshot {
     static func run(directory: URL) -> Int32 {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        Features.discMenusOverride = true
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        } catch {
+            printError("Can't create \(directory.path): \(error.localizedDescription)")
+            return 1
+        }
 
         let both: [(String, NSAppearance.Name)] = [("light", .aqua), ("dark", .darkAqua)]
         let main = NSSize(width: 1180, height: 820)
@@ -44,27 +59,41 @@ enum Snapshot {
         guard let defaults = UserDefaults(suiteName: suiteName) else { return 1 }
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
+        var failures = 0
         for scene in scenes {
             for (appearanceName, appearance) in scene.appearances {
                 defaults.removePersistentDomain(forName: suiteName)
-                let coordinator = EncodeCoordinator(defaults: defaults)
+                let coordinator = EncodeCoordinator(defaults: defaults, discoversTools: false)
                 coordinator.settings = fixedSettings
                 coordinator.tools = ExternalTools(ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
                                                   ffprobe: URL(fileURLWithPath: "/usr/bin/true"),
                                                   tsMuxeR: URL(fileURLWithPath: "/usr/bin/true"))
                 scene.setup(coordinator)
                 let url = directory.appendingPathComponent("\(scene.name)-\(appearanceName).png")
-                if scene.menu {
-                    render(menuDesigner(coordinator), size: scene.size, title: "Menu for Night Ferry FINAL v12.mov",
-                           toolbar: false, appearance: appearance, to: url)
-                } else {
-                    render(ContentView().environmentObject(coordinator), size: scene.size, title: AppInfo.name,
-                           toolbar: true, appearance: appearance, to: url)
+                do {
+                    if scene.menu {
+                        try render(menuDesigner(coordinator), size: scene.size,
+                                   title: "Menu for Night Ferry FINAL v12.mov",
+                                   toolbar: false, appearance: appearance, to: url)
+                    } else {
+                        try render(ContentView()
+                                    .environment(\.fixedNow, referenceDate)
+                                    .environmentObject(coordinator),
+                                   size: scene.size, title: AppInfo.name,
+                                   toolbar: true, appearance: appearance, to: url)
+                    }
+                    print(url.path)
+                } catch {
+                    failures += 1
+                    printError("Couldn't write \(url.path): \(error.localizedDescription)")
                 }
-                print(url.path)
             }
         }
-        return 0
+        return failures == 0 ? 0 : 1
+    }
+
+    private static func printError(_ message: String) {
+        FileHandle.standardError.write(Data((message + "\n").utf8))
     }
 
     /// The same settings on every run: BD-25, BDMV, match each master,
@@ -83,10 +112,13 @@ enum Snapshot {
     }
 
     private static func render<V: View>(_ view: V, size: NSSize, title: String, toolbar: Bool,
-                                        appearance: NSAppearance.Name, to url: URL) {
+                                        appearance: NSAppearance.Name, to url: URL) throws {
         let controller = NSHostingController(rootView: view.frame(maxWidth: .infinity, maxHeight: .infinity))
         // The window, not the view's ideal size, decides the frame.
         controller.sizingOptions = []
+        // Scene bridging is macOS 14 and later. On macOS 13 the SwiftUI
+        // toolbar isn't carried into this window, so renders there have the
+        // title but no toolbar; make the docs screenshots on 14 or later.
         if #available(macOS 14.0, *) {
             controller.sceneBridgingOptions = toolbar ? [.toolbars, .title] : [.title]
         }
@@ -104,6 +136,7 @@ enum Snapshot {
         // is the whole window, titlebar and toolbar included.
         window.setFrame(NSRect(origin: NSPoint(x: -20_000, y: -20_000), size: size), display: false)
         window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
         // Let SwiftUI settle: run-loop turns for layout, onAppear, the
         // toolbar and the menu preview's (instant) render.
         for _ in 0..<12 {
@@ -112,10 +145,14 @@ enum Snapshot {
         }
         // The theme frame holds the titlebar and toolbar as well as the content.
         guard let frameView = window.contentView?.superview ?? window.contentView,
-              let rep = frameView.bitmapImageRepForCachingDisplay(in: frameView.bounds) else { return }
+              let rep = frameView.bitmapImageRepForCachingDisplay(in: frameView.bounds) else {
+            throw Failure(errorDescription: "the window couldn't be captured")
+        }
         frameView.cacheDisplay(in: frameView.bounds, to: rep)
-        try? rep.representation(using: .png, properties: [:])?.write(to: url)
-        window.orderOut(nil)
+        guard let png = rep.representation(using: .png, properties: [:]) else {
+            throw Failure(errorDescription: "the capture couldn't be encoded as PNG")
+        }
+        try png.write(to: url)
     }
 
     /// Controls only draw in their active colours (the red Start button,
@@ -244,7 +281,7 @@ enum Snapshot {
         running.status = .running
         running.stage = .encodingVideo
         running.progress = 0.42
-        running.startedAt = Date().addingTimeInterval(-3100)
+        running.startedAt = referenceDate.addingTimeInterval(-3100)
         running.startedOutputMode = .bdmvFolder
         running.startedStandard = .p1080_2398
 
