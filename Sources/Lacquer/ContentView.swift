@@ -123,8 +123,8 @@ struct ContentView: View {
                 }
                 .labelStyle(.titleAndIcon)
                 // The toolbar draws .borderedProminent as a plain toolbar
-                // button, so Start uses its own filled style there.
-                .buttonStyle(PrimaryToolbarButtonStyle())
+                // button, so Start uses a drawn filled style there.
+                .buttonStyle(PrimaryButtonStyle())
                 .disabled(startBlockedReason != nil)
                 .help(startBlockedReason ?? "Encode every waiting disc (⌘↩)")
             }
@@ -385,17 +385,18 @@ struct ContentView: View {
     }
 }
 
-/// A filled lacquer-red capsule for the toolbar's Start button. Toolbars
-/// ignore `.borderedProminent`; a custom style is drawn as written.
-struct PrimaryToolbarButtonStyle: ButtonStyle {
+/// A filled lacquer-red button for the toolbar's Start and the menu
+/// designer's Done. Toolbars ignore `.borderedProminent`, and a drawn style
+/// looks the same whatever the window's key state.
+struct PrimaryButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 12.5, weight: .semibold))
             .foregroundStyle(isEnabled ? Color.white : Color.secondary)
-            .padding(.horizontal, 12)
-            .frame(height: 26)
+            .padding(.horizontal, 14)
+            .frame(minWidth: 64, minHeight: 26)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(isEnabled ? LacquerStyle.accent : Color.primary.opacity(0.08))
