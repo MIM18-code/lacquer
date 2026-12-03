@@ -229,6 +229,7 @@ final class EncodeCoordinator: ObservableObject {
             }
         }
         stopRequested = false
+        Notifier.requestAuthorizationIfNeeded()
         runTask = Task { [weak self] in
             // A pop-up menu applies its new value a beat after it closes, so
             // "pick BDMV, press ⌘↩" could start with the old setting. Give
@@ -237,6 +238,31 @@ final class EncodeCoordinator: ObservableObject {
             if !Task.isCancelled { await self?.runQueue() }
             self?.runTask = nil
         }
+    }
+
+    /// The toolbar, footer and Queue › Stop (⌘.) come here. Past 5% the
+    /// encode is real work, so ask before throwing it away; Return keeps
+    /// encoding. The quit path calls `stop()` directly; it asks on its own.
+    func requestStop() {
+        guard isRunning, !stopRequested else { return }
+        if let job = jobs.first(where: { $0.status == .running }), job.progress >= 0.05,
+           !confirmStop(job) {
+            return
+        }
+        // The job may have finished while the alert was up.
+        if isRunning { stop() }
+    }
+
+    /// Asks whether to stop `job`. Replaceable so tests don't show an alert.
+    var confirmStop: (EncodeJob) -> Bool = { job in
+        let alert = NSAlert()
+        alert.messageText = "Stop and delete the partial disc?"
+        alert.informativeText = "\(job.inputURL.lastPathComponent) is \(Int(job.progress * 100))% encoded. Stopping deletes what's done so far. The rest of the queue stays."
+        alert.addButton(withTitle: "Keep Encoding")
+        let stop = alert.addButton(withTitle: "Stop")
+        stop.hasDestructiveAction = true
+        alert.alertStyle = .warning
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     /// Stops the running job (its partial output is deleted) and leaves the
@@ -265,13 +291,19 @@ final class EncodeCoordinator: ObservableObject {
 
         var finished = 0
         var failed = 0
+        var names: [String] = []
         while !Task.isCancelled,
               let job = jobs.first(where: { $0.status == .pending }) {
+            Notifier.setBadge(jobs.filter { $0.status == .pending }.count)
             let ok = await run(job)
+            if ok || !Task.isCancelled {
+                names.append(job.inputURL.deletingPathExtension().lastPathComponent)
+            }
             if ok { finished += 1 } else if !Task.isCancelled { failed += 1 }
         }
+        Notifier.setBadge(stopRequested ? nil : failed)
         if finished + failed > 0 && !stopRequested {
-            NSApp.requestUserAttention(.informationalRequest)
+            Notifier.queueFinished(done: finished, failed: failed, names: names)
             appendLog(failed == 0
                 ? "Queue finished: \(finished) done."
                 : "Queue finished: \(finished) done, \(failed) failed.")

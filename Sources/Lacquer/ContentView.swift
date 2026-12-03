@@ -107,7 +107,7 @@ struct ContentView: View {
         ToolbarItem(placement: .primaryAction) {
             if coordinator.isRunning {
                 Button {
-                    coordinator.stop()
+                    coordinator.requestStop()
                 } label: {
                     Label("Stop", systemImage: "stop.fill")
                 }
@@ -251,7 +251,7 @@ struct ContentView: View {
                 .disabled(!coordinator.jobs.contains { $0.status == .done })
             if coordinator.isRunning {
                 Button {
-                    coordinator.stop()
+                    coordinator.requestStop()
                 } label: {
                     Label("Stop", systemImage: "stop.fill")
                 }

@@ -70,7 +70,7 @@ struct LacquerApp: App {
                 Button("Start") { coordinator.start() }
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(!coordinator.hasPendingJobs || coordinator.isRunning || coordinator.tools == nil)
-                Button("Stop") { coordinator.stop() }
+                Button("Stop") { coordinator.requestStop() }
                     .keyboardShortcut(".", modifiers: .command)
                     .disabled(!coordinator.isRunning)
                 Divider()
@@ -106,6 +106,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if coordinator.tools == nil { coordinator.loadTools() }
             await coordinator.loadInputs(urls)
         }
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        // The badge counts discs left while encoding; afterwards it flags
+        // failures until the person comes back to look.
+        if coordinator?.isRunning != true { Notifier.setBadge(nil) }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
