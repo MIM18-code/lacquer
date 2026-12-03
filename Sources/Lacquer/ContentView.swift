@@ -2,10 +2,18 @@ import SwiftUI
 import UniformTypeIdentifiers
 import AppKit
 
-/// Colors that belong to Lacquer itself. Controls keep the system accent;
-/// lacquer red only appears on the disc graphic.
+/// Colors that belong to Lacquer itself. Lacquer red is the one accent:
+/// controls, the fill and progress bars and the Start button all tint with
+/// `accent`. Status colours stay semantic (green done, orange caution, red
+/// blocked or failed) and always come with an icon. The blue-violet sheen
+/// only appears inside the disc graphic.
 enum LacquerStyle {
-    static let lacquer = Color(red: 0.72, green: 0.13, blue: 0.15)
+    /// Lacquer red, a touch lighter in dark mode so it holds up on grey.
+    static let accent = Color(nsColor: NSColor(name: "LacquerAccent") { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 0xE0 / 255, green: 0x48 / 255, blue: 0x48 / 255, alpha: 1)
+            : NSColor(srgbRed: 0xB0 / 255, green: 0x25 / 255, blue: 0x2A / 255, alpha: 1)
+    })
     static let lacquerBright = Color(red: 0.89, green: 0.25, blue: 0.25)
     static let discBlack = Color(red: 0.094, green: 0.094, blue: 0.106)
     static let discSheen = Color(red: 0.42, green: 0.44, blue: 0.95)
@@ -40,7 +48,7 @@ struct ContentView: View {
             .overlay {
                 if isDropTargeted {
                     RoundedRectangle(cornerRadius: 10)
-                        .strokeBorder(Color.accentColor, lineWidth: 3)
+                        .strokeBorder(LacquerStyle.accent, lineWidth: 3)
                         .padding(6)
                         .allowsHitTesting(false)
                 }
@@ -49,6 +57,7 @@ struct ContentView: View {
         .navigationTitle(AppInfo.name)
         .navigationSubtitle(subtitle)
         .toolbar { toolbar }
+        .tint(LacquerStyle.accent)
         .onAppear { coordinator.loadTools() }
         .alert(coordinator.errorTitle, isPresented: .init(
             get: { coordinator.errorMessage != nil },
@@ -82,19 +91,25 @@ struct ContentView: View {
             } label: {
                 Label("Add Files", systemImage: "plus")
             }
-            .help("Add masters to the queue")
+            .labelStyle(.titleAndIcon)
+            .help("Add masters to the queue (⌘O)")
 
             Toggle(isOn: $showActivity) {
                 Label("Activity", systemImage: "list.bullet.rectangle")
             }
+            .labelStyle(.titleAndIcon)
             .help("Show what each encode is doing")
-
+        }
+        // Its own item, so the toolbar keeps its button style.
+        ToolbarItem(placement: .primaryAction) {
             if coordinator.isRunning {
-                Button(role: .destructive) {
+                Button {
                     coordinator.stop()
                 } label: {
                     Label("Stop", systemImage: "stop.fill")
                 }
+                .labelStyle(.titleAndIcon)
+                .buttonStyle(.bordered)
                 .disabled(coordinator.stopRequested)
                 .help("Stop the current disc and delete its partial output. The rest of the queue stays. (⌘.)")
             } else {
@@ -103,10 +118,24 @@ struct ContentView: View {
                 } label: {
                     Label("Start", systemImage: "play.fill")
                 }
-                .disabled(!coordinator.hasPendingJobs || coordinator.tools == nil)
-                .help("Encode every waiting disc (⌘↩)")
+                .labelStyle(.titleAndIcon)
+                // The toolbar draws .borderedProminent as a plain toolbar
+                // button, so Start uses its own filled style there.
+                .buttonStyle(PrimaryToolbarButtonStyle())
+                .disabled(startBlockedReason != nil)
+                .help(startBlockedReason ?? "Encode every waiting disc (⌘↩)")
             }
         }
+    }
+
+    /// Why Start can't run right now, or nil when it can.
+    private var startBlockedReason: String? {
+        if coordinator.tools == nil { return "The encoding tools weren't found." }
+        if coordinator.isRunning { return "Already encoding." }
+        if !coordinator.hasPendingJobs {
+            return coordinator.jobs.isEmpty ? "Add a master first." : "Nothing is waiting. Retry a failed disc to run it again."
+        }
+        return nil
     }
 
     // MARK: - Queue
@@ -197,6 +226,24 @@ struct ContentView: View {
             }
             Button("Clear Done") { coordinator.clearFinished() }
                 .disabled(!coordinator.jobs.contains { $0.status == .done })
+            if coordinator.isRunning {
+                Button {
+                    coordinator.stop()
+                } label: {
+                    Label("Stop", systemImage: "stop.fill")
+                }
+                .disabled(coordinator.stopRequested)
+                .help("Stop the current disc and delete its partial output (⌘.)")
+            } else {
+                Button {
+                    coordinator.start()
+                } label: {
+                    Label("Start", systemImage: "play.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(startBlockedReason != nil)
+                .help(startBlockedReason ?? "Encode every waiting disc (⌘↩)")
+            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 9)
@@ -278,6 +325,29 @@ struct ContentView: View {
     private func reveal(_ url: URL?) {
         guard let url else { return }
         NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+}
+
+/// A filled lacquer-red capsule for the toolbar's Start button. Toolbars
+/// ignore `.borderedProminent`; a custom style is drawn as written.
+struct PrimaryToolbarButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12.5, weight: .semibold))
+            .foregroundStyle(isEnabled ? Color.white : Color.secondary)
+            .padding(.horizontal, 12)
+            .frame(height: 26)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(isEnabled ? LacquerStyle.accent : Color.primary.opacity(0.08))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color.black.opacity(configuration.isPressed ? 0.18 : 0))
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 }
 
@@ -917,6 +987,6 @@ struct DiscFillBar: View {
     private var fillColor: Color {
         if plan.isBlocked { return .red }
         if plan.videoBitrate < BluRayEncoder.videoBitrateQualityFloor { return .orange }
-        return Color.accentColor.opacity(0.75)
+        return LacquerStyle.accent
     }
 }

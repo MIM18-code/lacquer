@@ -55,6 +55,7 @@ struct MenuDesignerView: View {
             await model.loadDuration(film: film)
         }
         .onChange(of: chapters) { _ in model.pageIndex = 0 }
+        .tint(LacquerStyle.accent)
     }
 
     // MARK: Preview
