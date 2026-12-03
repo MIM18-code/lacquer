@@ -6,7 +6,9 @@ import AppKit
 /// The encode itself lives in `EncodePipeline`.
 @MainActor
 final class EncodeCoordinator: ObservableObject {
-    @Published var jobs: [EncodeJob] = []
+    @Published var jobs: [EncodeJob] = [] {
+        didSet { scheduleQueueSave() }
+    }
     @Published var runningJobID: UUID?
     @Published var log: String = ""
     @Published var settings: EncodeSettings {
@@ -29,10 +31,21 @@ final class EncodeCoordinator: ObservableObject {
     /// Where settings are loaded from and saved to. Snapshot and tests pass
     /// their own suite so they never touch the user's preferences.
     let defaults: UserDefaults
+    /// Where the queue is saved between launches; nil keeps it in memory
+    /// only (Snapshot, tests).
+    let queueFile: URL?
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, queueFile: URL? = nil) {
         self.defaults = defaults
+        self.queueFile = queueFile
         self.settings = EncodeSettings.load(from: defaults)
+    }
+
+    /// ~/Library/Application Support/Lacquer/queue.json
+    static var defaultQueueFile: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Lacquer", isDirectory: true)
+            .appendingPathComponent("queue.json")
     }
 
     var isRunning: Bool { runTask != nil }
@@ -47,6 +60,10 @@ final class EncodeCoordinator: ObservableObject {
             Task {
                 let caps = await ToolLocator.capabilities(ffmpeg: found.ffmpeg)
                 self.capabilities = caps
+            }
+            if !didRestoreQueue {
+                didRestoreQueue = true
+                Task { await restoreQueue() }
             }
         } catch {
             tools = nil
@@ -373,6 +390,83 @@ final class EncodeCoordinator: ObservableObject {
                 $0.logURL = (error as? EncodePipeline.PipelineError)?.logURL
             }
             return false
+        }
+    }
+
+    // MARK: - Saved queue
+
+    private var didRestoreQueue = false
+    private var isRestoring = false
+    private var saveTask: Task<Void, Never>?
+    private var lastSaved: Data?
+    /// The job a quit stopped. It's saved as pending, not stopped, so it
+    /// runs again next time.
+    var interruptedByQuit: UUID?
+
+    /// Saves at most every half second. Progress updates change `jobs`
+    /// constantly but not what's saved, so unchanged JSON isn't rewritten.
+    private func scheduleQueueSave() {
+        guard queueFile != nil, !isRestoring, saveTask == nil else { return }
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard let self else { return }
+            self.saveTask = nil
+            self.saveQueueNow()
+        }
+    }
+
+    func saveQueueNow() {
+        guard let queueFile, !isRestoring else { return }
+        let saved = jobs.compactMap { SavedJob($0, interrupted: $0.id == interruptedByQuit) }
+        guard let data = try? JSONEncoder().encode(saved), data != lastSaved else { return }
+        do {
+            try FileManager.default.createDirectory(at: queueFile.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            try data.write(to: queueFile, options: .atomic)
+            lastSaved = data
+        } catch {
+            appendLog("Couldn't save the queue: \(error.localizedDescription)")
+        }
+    }
+
+    /// Probes each saved master again and puts the saved choices back.
+    func restoreQueue() async {
+        guard let queueFile, let data = try? Data(contentsOf: queueFile),
+              let saved = try? JSONDecoder().decode([SavedJob].self, from: data), !saved.isEmpty
+        else { return }
+        isRestoring = true
+        var missing: [String] = []
+        var unreadable: [String] = []
+        for entry in saved {
+            let url = URL(fileURLWithPath: entry.inputPath)
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                missing.append(url.lastPathComponent)
+                continue
+            }
+            if let reason = await loadInput(url) {
+                unreadable.append(reason)
+                continue
+            }
+            if let idx = jobs.lastIndex(where: { $0.inputURL.standardizedFileURL == url.standardizedFileURL }),
+               jobs[idx].status == .pending {
+                entry.apply(to: &jobs[idx])
+            }
+        }
+        isRestoring = false
+        lastSaved = nil
+        saveQueueNow()
+        if !missing.isEmpty || !unreadable.isEmpty {
+            let count = missing.count + unreadable.count
+            errorTitle = count == 1
+                ? "1 disc wasn't restored"
+                : "\(count) discs weren't restored"
+            var lines: [String] = []
+            if !missing.isEmpty {
+                lines.append((missing.count == 1 ? "This master is missing: " : "These masters are missing: ")
+                             + missing.joined(separator: ", ") + ".")
+            }
+            lines += unreadable
+            errorMessage = lines.joined(separator: "\n\n")
         }
     }
 

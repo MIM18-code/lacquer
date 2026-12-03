@@ -1,0 +1,125 @@
+import XCTest
+@testable import Lacquer
+
+final class SavedQueueTests: XCTestCase {
+    private func stream(_ i: Int, ch: Int, layout: String) -> AudioStreamInfo {
+        AudioStreamInfo(ffmpegIndex: i, codec: "pcm_s24le", channels: ch, layout: layout)
+    }
+
+    private func sixMonoInfo() -> MediaInfo {
+        MediaInfo(duration: 600, width: 1920, height: 1080, videoCodec: "prores", frameRate: 24,
+                  audioStreams: (1...6).map { stream($0, ch: 1, layout: "mono") }, sourceIsInterlaced: false)
+    }
+
+    func testRoundTripKeepsEveryChoice() throws {
+        var job = EncodeJob(inputURL: URL(fileURLWithPath: "/Films/Night Ferry.mov"), mediaInfo: sixMonoInfo())
+        job.standardOverride = .p1080_24
+        job.audioSource = .discrete([1, 2], .smpte)
+        job.subtitleURL = URL(fileURLWithPath: "/Films/Night Ferry.srt")
+        job.subtitleLanguageCode = "fre"
+        job.menu = .suggested(forFilm: job.inputURL, duration: 600)
+        job.menu?.style = .titleCard
+
+        let saved = try XCTUnwrap(SavedJob(job))
+        let decoded = try JSONDecoder().decode(SavedJob.self, from: JSONEncoder().encode(saved))
+        XCTAssertEqual(decoded, saved)
+
+        var restored = EncodeJob(inputURL: job.inputURL, mediaInfo: sixMonoInfo())
+        decoded.apply(to: &restored, fileExists: { _ in true })
+        XCTAssertEqual(restored.standardOverride, .p1080_24)
+        XCTAssertEqual(restored.audioSource, .discrete([1, 2], .smpte))
+        XCTAssertEqual(restored.subtitleURL?.path, "/Films/Night Ferry.srt")
+        XCTAssertEqual(restored.subtitleLanguageCode, "fre")
+        XCTAssertEqual(restored.menu, job.menu)
+        XCTAssertEqual(restored.status, .pending)
+    }
+
+    func testAudioChoiceTheNewProbeLacksFallsBackToBest() throws {
+        var job = EncodeJob(inputURL: URL(fileURLWithPath: "/Films/Reel.mov"), mediaInfo: sixMonoInfo())
+        job.audioSource = .discrete([1, 2, 3, 4, 5, 6], .film)
+        let saved = try XCTUnwrap(SavedJob(job))
+
+        // The master was re-exported with one 5.1 track.
+        let reexport = MediaInfo(duration: 600, width: 1920, height: 1080, videoCodec: "prores", frameRate: 24,
+                                 audioStreams: [stream(1, ch: 6, layout: "5.1")], sourceIsInterlaced: false)
+        var restored = EncodeJob(inputURL: job.inputURL, mediaInfo: reexport)
+        saved.apply(to: &restored, fileExists: { _ in false })
+        XCTAssertEqual(restored.audioSource, AudioStreamPicker.bestSource(for: reexport))
+        XCTAssertNil(restored.subtitleURL)
+    }
+
+    func testDoneIsSkippedAndRunningComesBackPending() {
+        var job = EncodeJob(inputURL: URL(fileURLWithPath: "/Films/A.mov"), mediaInfo: sixMonoInfo())
+        job.status = .done
+        XCTAssertNil(SavedJob(job))
+        job.status = .running
+        XCTAssertEqual(SavedJob(job)?.status, .pending)
+        job.status = .cancelled
+        XCTAssertEqual(SavedJob(job)?.status, .cancelled)
+        XCTAssertEqual(SavedJob(job, interrupted: true)?.status, .pending)
+        job.status = .failed
+        job.errorMessage = "Disk full."
+        XCTAssertEqual(SavedJob(job)?.errorMessage, "Disk full.")
+    }
+
+    // MARK: Save and restore through the coordinator
+
+    private func tool(_ name: String) -> URL? {
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        var dirs = [repo.appendingPathComponent("packaging/vendor/runtime/bin").path, "/opt/homebrew/bin", "/usr/local/bin"]
+        if let dir = ProcessInfo.processInfo.environment["DISC_TOOLS_DIR"] { dirs.insert(dir, at: 0) }
+        return dirs.map { URL(fileURLWithPath: $0).appendingPathComponent(name) }
+            .first { FileManager.default.isExecutableFile(atPath: $0.path) }
+    }
+
+    @MainActor
+    func testQueueComesBackAfterRelaunchWithItsMenu() async throws {
+        guard let ffmpeg = tool("ffmpeg"), let ffprobe = tool("ffprobe") else { throw XCTSkip("no ffmpeg available") }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lacquer-queue-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let suite = "lacquer.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        var films: [URL] = []
+        for name in ["First Cut.mov", "Second Cut.mov"] {
+            let film = dir.appendingPathComponent(name)
+            try await ProcessRunner.run(ffmpeg, arguments: [
+                "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=1",
+                "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", film.path
+            ])
+            films.append(film)
+        }
+        let tools = ExternalTools(ffmpeg: ffmpeg, ffprobe: ffprobe, tsMuxeR: URL(fileURLWithPath: "/usr/bin/true"))
+        let queueFile = dir.appendingPathComponent("queue.json")
+
+        let before = EncodeCoordinator(defaults: defaults, queueFile: queueFile)
+        before.tools = tools
+        await before.loadInputs(films)
+        XCTAssertEqual(before.jobs.count, 2)
+        var menu = MenuTemplate.suggested(forFilm: films[0], duration: 1)
+        menu.title = "First Cut"
+        menu.style = .typographic
+        before.setMenu(menu, for: before.jobs[0].id)
+        before.saveQueueNow()
+
+        let after = EncodeCoordinator(defaults: defaults, queueFile: queueFile)
+        after.tools = tools
+        await after.restoreQueue()
+        XCTAssertEqual(after.jobs.map(\.inputURL.lastPathComponent), ["First Cut.mov", "Second Cut.mov"])
+        XCTAssertEqual(after.jobs.first?.menu, menu)
+        XCTAssertNil(after.jobs.last?.menu)
+        XCTAssertNil(after.errorMessage)
+
+        // A master that's gone is reported once, and the rest still restore.
+        try FileManager.default.removeItem(at: films[1])
+        let missing = EncodeCoordinator(defaults: defaults, queueFile: queueFile)
+        missing.tools = tools
+        await missing.restoreQueue()
+        XCTAssertEqual(missing.jobs.count, 1)
+        XCTAssertEqual(missing.errorTitle, "1 disc wasn't restored")
+        XCTAssertTrue(missing.errorMessage?.contains("Second Cut.mov") ?? false)
+    }
+}

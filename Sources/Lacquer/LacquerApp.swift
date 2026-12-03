@@ -40,7 +40,7 @@ enum Entry {
 
 struct LacquerApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @StateObject private var coordinator = EncodeCoordinator()
+    @StateObject private var coordinator = EncodeCoordinator(queueFile: EncodeCoordinator.defaultQueueFile)
 
     var body: some Scene {
         Window(AppInfo.name, id: "main") {
@@ -122,7 +122,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let coordinator, coordinator.isRunning else { return .terminateNow }
         let alert = NSAlert()
         alert.messageText = "Stop encoding and quit?"
-        alert.informativeText = "The current job stops and its partial output is deleted. Jobs still in the queue are not saved."
+        alert.informativeText = "The current disc stops and its partial output is deleted. The rest of the queue is kept for next time."
         // Return keeps encoding; quitting takes a deliberate click.
         alert.addButton(withTitle: "Keep Encoding")
         let quit = alert.addButton(withTitle: "Quit")
@@ -139,8 +139,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard !replied.swap(true) else { return }
             NSApp.reply(toApplicationShouldTerminate: true)
         }
+        coordinator.interruptedByQuit = coordinator.runningJobID
         Task { @MainActor in
             await coordinator.stopAndWait()
+            coordinator.saveQueueNow()
             replyOnce()
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
@@ -154,6 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // macOS doesn't kill child processes with their parent; without this
         // ffmpeg would keep encoding after the app is gone.
         ProcessRunner.terminateAll()
+        coordinator?.saveQueueNow()
     }
 
     static func showAbout() {

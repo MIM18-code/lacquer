@@ -619,3 +619,67 @@ struct EncodeJob: Identifiable, Equatable, Sendable {
                                        interlaced: mediaInfo.sourceIsInterlaced)
     }
 }
+
+// MARK: - Saved queue
+
+/// One queue entry as written to queue.json, so the queue survives a quit
+/// or a crash. Only what the person chose is saved; the media info comes
+/// from probing the master again on restore.
+struct SavedJob: Codable, Equatable {
+    enum Status: String, Codable {
+        case pending, failed, cancelled
+    }
+
+    var inputPath: String
+    var standardOverride: VideoStandard?
+    var audioSource: AudioSource
+    var subtitlePath: String?
+    var subtitleLanguageCode: String
+    var menu: MenuTemplate?
+    var status: Status
+    var errorMessage: String?
+
+    /// Nil for a finished job, which isn't saved. A running job is saved as
+    /// pending, so a crash or quit mid-encode puts it back in line.
+    init?(_ job: EncodeJob, interrupted: Bool = false) {
+        switch job.status {
+        case .done: return nil
+        case .running, .pending: status = .pending
+        case .failed: status = .failed
+        case .cancelled: status = interrupted ? .pending : .cancelled
+        }
+        inputPath = job.inputURL.path
+        standardOverride = job.standardOverride
+        audioSource = job.audioSource
+        subtitlePath = job.subtitleURL?.path
+        subtitleLanguageCode = job.subtitleLanguageCode
+        menu = job.menu
+        errorMessage = status == .failed ? job.errorMessage : nil
+    }
+
+    /// Puts the saved choices back on a freshly probed job. A saved audio
+    /// choice the new probe doesn't offer (the master was re-exported with
+    /// other tracks) falls back to the best guess; a missing subtitle file
+    /// is dropped.
+    func apply(to job: inout EncodeJob, fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) {
+        job.standardOverride = standardOverride
+        if job.mediaInfo.audioOptions.contains(where: { $0.source == audioSource }) {
+            job.audioSource = audioSource
+        } else {
+            job.audioSource = AudioStreamPicker.bestSource(for: job.mediaInfo)
+        }
+        if let subtitlePath, fileExists(subtitlePath) {
+            job.subtitleURL = URL(fileURLWithPath: subtitlePath)
+        }
+        job.subtitleLanguageCode = subtitleLanguageCode
+        job.menu = menu
+        switch status {
+        case .pending: job.status = .pending
+        case .failed:
+            job.status = .failed
+            job.stage = .failed
+            job.errorMessage = errorMessage ?? "This disc failed last time. Retry to run it again."
+        case .cancelled: job.status = .cancelled
+        }
+    }
+}
