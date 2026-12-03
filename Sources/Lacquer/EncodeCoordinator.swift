@@ -150,7 +150,15 @@ final class EncodeCoordinator: ObservableObject {
         defer { loading.remove(key) }
         do {
             let info = try await MediaProbe(ffprobe: tools.ffprobe).probe(url)
-            let job = EncodeJob(inputURL: url, mediaInfo: info)
+            var job = EncodeJob(inputURL: url, mediaInfo: info)
+            // A master held back because its drive was offline gets its saved
+            // choices when the drive comes back and it's added again.
+            if let index = unrestored.firstIndex(where: {
+                URL(fileURLWithPath: $0.inputPath).standardizedFileURL == key
+            }) {
+                unrestored[index].apply(to: &job)
+                unrestored.remove(at: index)
+            }
             jobs.append(job)
             logAdded(job)
             return nil
