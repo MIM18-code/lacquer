@@ -46,7 +46,7 @@ struct ContentView: View {
                 return true
             }
             .overlay {
-                if isDropTargeted {
+                if isDropTargeted && !coordinator.jobs.isEmpty {
                     RoundedRectangle(cornerRadius: 10)
                         .strokeBorder(LacquerStyle.accent, lineWidth: 3)
                         .padding(6)
@@ -189,28 +189,47 @@ struct ContentView: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 14) {
+        let dropping = isDropTargeted
+        return VStack(spacing: 14) {
             DiscBadge(status: .done, progress: 1, blocked: false, showsBadge: false)
-                .frame(width: 120, height: 120)
+                .frame(width: 104, height: 104)
                 .accessibilityHidden(true)
-            Text("Drop a finished master here")
+                .padding(.bottom, 4)
+            Text(dropping ? "Release to add" : "Drop finished masters here")
                 .font(.title2.weight(.semibold))
-            Text("ProRes, DNxHR, H.264 or HEVC, in MOV, MP4, MXF or MKV. Each file becomes one disc, and you can check its format, audio and fit before anything encodes.")
+            Text("ProRes, DNxHR, H.264 or HEVC. Each file becomes one disc.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: 400)
+                .help("Lacquer reads " + EncodeCoordinator.videoExtensions.sorted()
+                    .map { "." + $0 }.joined(separator: ", ") + " files.")
             Button("Choose Files…") { pickFiles() }
+                .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .padding(.top, 4)
+            Text("Add masters  ·  Check fit, subtitles and menu  ·  Start (⌘↩)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.top, 2)
             if coordinator.tools == nil {
                 Label("The encoding tools weren't found, so files can't be read.", systemImage: "exclamationmark.triangle.fill")
                     .font(.callout)
                     .foregroundStyle(.orange)
-                    .padding(.top, 8)
+                    .padding(.top, 6)
             }
         }
-        .padding(40)
+        .padding(28)
+        .frame(width: 520)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(dropping ? LacquerStyle.accent.opacity(0.06) : Color.clear)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(dropping ? LacquerStyle.accent : Color.secondary.opacity(0.35),
+                              style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
+        )
+        .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .textBackgroundColor))
     }
@@ -250,7 +269,7 @@ struct ContentView: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 9)
+        .frame(height: 40)
         .background(.bar)
     }
 
@@ -432,13 +451,14 @@ struct SettingsSidebar: View {
     @EnvironmentObject private var coordinator: EncodeCoordinator
 
     var body: some View {
+        VStack(spacing: 0) {
         Form {
             Section {
                 Picker("Size", selection: $coordinator.settings.discSize) {
                     Text("BD-25, single layer").tag(DiscSize.bd25)
                     Text("BD-50, dual layer").tag(DiscSize.bd50)
                 }
-                Picker("Write", selection: $coordinator.settings.outputMode) {
+                Picker("Output", selection: $coordinator.settings.outputMode) {
                     Text("BDMV folder").tag(OutputMode.bdmvFolder)
                     Text("Disc image (.iso)").tag(OutputMode.iso)
                     Text("M2TS for Toast").tag(OutputMode.m2tsOnly)
@@ -474,7 +494,10 @@ struct SettingsSidebar: View {
                     Text("Match each master").tag(VideoStandard?.none)
                     ForEach(VideoStandard.allCases) { Text($0.rawValue).tag(VideoStandard?.some($0)) }
                 }
-                Toggle("Two-pass encode", isOn: $coordinator.settings.twoPass)
+                Toggle(isOn: $coordinator.settings.twoPass) {
+                    Text("Two-pass encode")
+                    Text("Takes about twice as long and spends bits more wisely. Leave it on for the final disc.")
+                }
             } header: {
                 Text("Video")
             } footer: {
@@ -490,11 +513,11 @@ struct SettingsSidebar: View {
             } header: {
                 Text("Audio")
             } footer: {
-                Footnote("5.1 uses the rate you pick. Stereo and mono stop at 448 kbps, and 7.1 is folded down to 5.1.")
+                Footnote("640 is the usual choice for 5.1. Stereo and mono stop at 448, and 7.1 folds down to 5.1.")
             }
 
             Section {
-                Picker("Stops", selection: $coordinator.settings.chapters.mode) {
+                Picker("Chapters", selection: $coordinator.settings.chapters.mode) {
                     Text("None").tag(ChaptersMode.none)
                     Text("Every 5 minutes").tag(ChaptersMode.auto5)
                     Text("Every 10 minutes").tag(ChaptersMode.auto10)
@@ -511,19 +534,29 @@ struct SettingsSidebar: View {
             } footer: {
                 Footnote(chaptersHint)
             }
-
-            Section {
-                EmptyView()
-            } footer: {
-                Footnote("Changes apply to every disc that hasn't started. Format, audio and subtitles can also be set on each disc.")
-            }
         }
         .formStyle(.grouped)
+        // Below the form, not a safe-area inset, and without fixedSize:
+        // either one shifted the whole split view upward.
+        if !coordinator.jobs.isEmpty {
+            Divider()
+            // Matches the queue footer's height, so the two bars line up.
+            Text("Settings here apply to discs that haven't started. Each disc can override them.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .minimumScaleFactor(0.9)
+                .padding(.horizontal, 20)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: 40)
+                .background(.bar)
+        }
+        }
     }
 
     private var videoHint: String {
         if coordinator.settings.videoStandard == nil {
-            return "Keeps every frame: 23.976 and 24 fps stay 1080p; 25 and 29.97 fps go on the disc as 1080i carrying whole frames, since Blu-ray has no 1080p at those rates."
+            return "Keeps every frame. 25 and 29.97 fps masters go on the disc as 1080i, the only Blu-ray format at those rates."
         }
         return "Every disc uses this format unless you change it on the disc."
     }
@@ -531,9 +564,12 @@ struct SettingsSidebar: View {
     private var chaptersHint: String {
         switch coordinator.settings.chapters.mode {
         case .none:
-            return "The disc plays straight through with no skip points."
+            return Features.discMenus
+                ? "No skip points, and a disc menu gets no Scenes page."
+                : "No skip points. The disc plays straight through."
         case .auto5, .auto10:
-            return "Next and Previous on the remote jump between stops. There's no on-screen menu."
+            return "Next and Previous on the remote jump between chapters."
+                + (Features.discMenus ? " A disc menu's Scenes page uses them too." : "")
         case .custom:
             return "Separate times with commas or new lines: 1:02:30, 5:30, or seconds."
         }
@@ -544,9 +580,9 @@ struct SettingsSidebar: View {
         case .bdmvFolder:
             return "A folder you can burn with Toast or any Blu-ray authoring app."
         case .iso:
-            return "One disc image, ready for a duplicator or hdiutil burn."
+            return "One disc image for a duplicator or a burning app."
         case .m2tsOnly:
-            return "One video file for building menus in Toast. Chapters aren't included."
+            return "One video file for authoring in Toast. No chapters or menus."
         }
     }
 
@@ -577,7 +613,7 @@ private struct Footnote: View {
 
     var body: some View {
         Text(text)
-            .font(.callout)
+            .font(.caption)
             .foregroundStyle(.secondary)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)

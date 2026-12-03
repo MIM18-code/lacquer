@@ -158,7 +158,7 @@ struct MenuDesignerView: View {
                     Toggle("Scenes", isOn: $template.includeScenes)
                         .disabled(chapters.count < 2)
                     if chapters.count < 2 {
-                        note("Needs two or more chapters. Set chapters on the job to add a scene page.")
+                        note("Needs two or more chapters. Turn on Chapters in the main window's sidebar to add a scene page.")
                     }
                     Toggle("Subtitles On / Off", isOn: $template.includeSubtitles)
                         .disabled(!hasSubtitles)
