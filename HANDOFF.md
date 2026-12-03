@@ -10,7 +10,7 @@ State of the project after the session that took it from a one-off build for a f
 
 **Published 2026-11-12:** Lacquer 0.2.2 beta (build 5), a maintenance build that replaces 0.2.0 and 0.2.1 as the only published release. The repository's history was rewritten the same day, so commit hashes quoted earlier in this file and in the reviews no longer exist.
 
-- Builds clean with `swift build -Xswiftc -warnings-as-errors`. 31 unit tests and the end-to-end gate (`Scripts/e2e_test.sh`) pass.
+- Builds clean with `swift build -Xswiftc -warnings-as-errors`. 106 unit tests (as of the December polish pass) and the end-to-end gate (`Scripts/e2e_test.sh`) pass.
 - `packaging/make_dmg.sh` produces a Developer ID signed, notarized and stapled DMG (Apple accepted it with the `backlot-notary` profile).
 - Not yet published. Blocked on: the new name, a hardware disc test, and a public repo.
 
@@ -57,11 +57,44 @@ ffmpeg prints "corrupt input packet" on every tsMuxeR M2TS. This is a false alar
 | `EncodeCoordinator.swift` | UI queue state |
 | `ContentView.swift` | UI |
 | `HeadlessCLI.swift` | `--headless` mode |
-| `Snapshot.swift` | `--snapshot DIR`: renders the window with sample jobs, light and dark, to PNG. Use it to check layout without screen access, and for README/site screenshots |
+| `Snapshot.swift` | `--snapshot DIR`: renders the window (titlebar and toolbar included) with sample jobs, light and dark, at 1180×820 and 860×680, plus an M2TS variant and the menu designer, to PNG. Fixed settings in a scratch defaults suite; never touches the user's preferences. Use it to check layout without screen access, and for README/site screenshots |
+| `Notifier.swift` | End-of-queue notification and Dock badge, gated on running from an .app bundle |
 | `Menus/DiscMenu.swift` | Contract between the menu designer and the HDMV menu author |
 | `Menus/Menu*.swift` | Menu designer: templates, three presets, planner (layout, paging, remote navigation), renderer, palette limiter, designer window. On by default; `Features.discMenus` (the `disableDiscMenus` default) can hide them |
 | `Tests/`, `Scripts/e2e_test.sh` | Unit tests, end-to-end release gate |
 | `packaging/` | Runtime build, signing, DMG, notarization; names in `app.env` |
+
+## Polish pass 2026-12
+
+Branch `polish/ui-2026-12`, not merged. UI, coordinator and Snapshot only; the pipeline, writers, menu planner and renderer are untouched. Tests: 96 before, 106 after (Notifier message builder and bundle gate, SavedJob round trip and audio fallback, a save-then-restore through two coordinators with real ffprobe).
+
+**What changed**
+
+- Lacquer red (`LacquerStyle.accent`, #B0252A light, #E04848 dark) tints the main window and the menu designer. No system blue is left in the queue.
+- Toolbar buttons are labeled. Start is a filled red button in the toolbar (a drawn `PrimaryButtonStyle`, because the toolbar draws `.borderedProminent` as a plain button) and a prominent button at the end of the footer, disabled with a reason when nothing can start.
+- Queue rows: 14 pt filename, an output tag, the shared 6 pt capsule bar, a one-line summary, and a chevron (or a click on the summary) that opens the format, audio, subtitle and menu controls. The running row has a tinted card, percent, stage, and a ticking "About … left · Elapsed …" line. Failures and warnings are tinted callouts; a failed row has Retry and Show Log in its callout. Rows have a context menu. Finished rows link their output, with the size for ISO and M2TS.
+- Footer: "1 encoding · 2 waiting · 1 failed · … to write", failed and won't-fit counts in red. The window subtitle says when discs failed.
+- Empty queue: a dashed drop zone that turns red on hover and says "Release to add".
+- Sidebar: caption footnotes, the two-pass note under its switch, new copy for Output, Format, AC-3 and Chapters. "Stops" is "Chapters", "Write" is "Output". The per-disc note sits in a bar under the form when the queue isn't empty.
+- Menu designer: dark stage in both appearances, a checkmark Play row, Done in a bottom bar. In M2TS mode a row's Menu cell says menus need a BDMV folder or ISO (the menu stays on the job).
+- A notification when the queue ends ("Disc ready: Night Ferry", "3 discs done, 1 failed"), only from a bundled app and only when Lacquer isn't in front. The Dock badge counts discs left, then failures until the app is activated.
+- Stop (toolbar, footer, ⌘.) asks "Stop and delete the partial disc?" past 5%, Keep Encoding as default. Quit keeps its own confirmation.
+- The queue is saved to `~/Library/Application Support/Lacquer/queue.json` and restored at launch (change 16). Finished discs aren't saved; a disc that was encoding at quit or crash comes back waiting; missing masters are listed in one alert.
+- `--snapshot` renders the real titlebar and toolbar, uses fixed settings in `com.mindinmotion.lacquer.snapshot`, and asks AppKit for the active-window look through private `NSWindow` hooks (snapshot only, skipped when absent) so controls draw in their real colours.
+
+**Spec deviations**
+
+- Rows with warnings don't start open. Callouts show whether a row is open or closed, so closing hides nothing, and this is what lets the sample queue fit at 1180×820 (change 4 asked for both, and both can't hold).
+- The sample queue can't show "won't fit": blocking needs a film of about 31 hours on BD-25. The Festival Reel sample is now 6:10:00, which gives a caution callout and an orange bar instead.
+- "Match each master (recommended)" truncated in the 310 pt sidebar; the pop-up keeps "Match each master".
+- The done row's header folder icon was dropped; the output link and the context menu reveal it.
+- Change 16 saves a running job (as pending) instead of skipping it, so the "comes back after a crash" rule can hold.
+
+**Dropped** (see the spec's table): the disc gauge, live menu thumbnails, per-job disc size and chapters, disc title, test encodes, drag to reorder, error-type actions, Activity panel work, undo for Remove, VoiceOver progress announcements, ETA smoothing, free-space check, recent folders, sheen rotation.
+
+**Not verified**
+
+- The notification and the ⌘. confirmation in a running bundled app: both need someone to press Start. An ad-hoc bundled build showed the red Start in the real toolbar and restored its queue after a kill and relaunch.
 
 ## Before the first public release
 
