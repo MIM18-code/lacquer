@@ -22,15 +22,18 @@ struct MenuDesignerView: View {
     /// `hdrTransfer`: the film's PQ/HLG transfer when its stills need
     /// tonemapping (only pass it when the ffmpeg can tonemap).
     /// `deinterlace`: true when the master is interlaced, so stills aren't combed.
+    /// `offline`: stills and pages from somewhere other than ffmpeg; `--snapshot` uses it.
     init(template: Binding<MenuTemplate>, film: URL, chapters: [Double], ffmpeg: URL, hasSubtitles: Bool,
-         hdrTransfer: String? = nil, deinterlace: Bool = false) {
+         hdrTransfer: String? = nil, deinterlace: Bool = false, offline: MenuDesignerModel.OfflineSource? = nil) {
         _template = template
         self.film = film
         self.chapters = chapters
         self.ffmpeg = ffmpeg
         self.hasSubtitles = hasSubtitles
         _model = StateObject(wrappedValue: MenuDesignerModel(ffmpeg: ffmpeg, hdrTransfer: hdrTransfer,
-                                                                    deinterlace: deinterlace))
+                                                             deinterlace: deinterlace,
+                                                             pageRenderer: offline?.renderPage,
+                                                             offline: offline))
     }
 
     private var request: RenderRequest {
@@ -52,6 +55,7 @@ struct MenuDesignerView: View {
             await model.loadDuration(film: film)
         }
         .onChange(of: chapters) { _ in model.pageIndex = 0 }
+        .tint(LacquerStyle.accent)
     }
 
     // MARK: Preview
@@ -72,7 +76,7 @@ struct MenuDesignerView: View {
             HStack(alignment: .firstTextBaseline) {
                 Text(model.selectionDescription)
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.white.opacity(0.6))
                 Spacer()
                 Toggle("TV safe areas", isOn: $showSafeAreas)
                     .toggleStyle(.checkbox)
@@ -86,7 +90,7 @@ struct MenuDesignerView: View {
             } else {
                 Text("Click a button, or click the preview and use the arrow keys. Return shows the pressed state.")
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.white.opacity(0.6))
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -94,7 +98,10 @@ struct MenuDesignerView: View {
         // 520 + divider + the 310-pt settings column fits the window's
         // 840-pt minimum, so nothing is pushed off the right edge.
         .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .underPageBackgroundColor))
+        // A dark stage in both appearances, so the preview reads like a TV
+        // and its controls draw for a dark background.
+        .background(Color(white: 0.12))
+        .environment(\.colorScheme, .dark)
     }
 
     @ViewBuilder
@@ -150,11 +157,16 @@ struct MenuDesignerView: View {
                 backgroundSection
 
                 Section("Buttons") {
-                    Toggle("Play", isOn: .constant(true)).disabled(true)
+                    LabeledContent("Play") {
+                        Image(systemName: "checkmark")
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Always on")
+                    }
+                    .help("Always on the menu")
                     Toggle("Scenes", isOn: $template.includeScenes)
                         .disabled(chapters.count < 2)
                     if chapters.count < 2 {
-                        note("Needs two or more chapters. Set chapters on the job to add a scene page.")
+                        note("Needs two or more chapters. Turn on Chapters in the main window's sidebar to add a scene page.")
                     }
                     Toggle("Subtitles On / Off", isOn: $template.includeSubtitles)
                         .disabled(!hasSubtitles)
@@ -188,13 +200,18 @@ struct MenuDesignerView: View {
             }
             .formStyle(.grouped)
 
+            Divider()
             HStack {
                 Spacer()
+                // A drawn style: the system's default-button look depends on
+                // the window's key state and came out muddy in light mode.
                 Button("Done") { dismiss() }
+                    .buttonStyle(PrimaryButtonStyle())
                     .keyboardShortcut(.defaultAction)
             }
-            .padding([.horizontal, .bottom], 16)
-            .padding(.top, 4)
+            .padding(.horizontal, 16)
+            .frame(height: 52)
+            .background(.bar)
         }
         .frame(width: 310)
         .fileImporter(isPresented: $choosingImage, allowedContentTypes: [.image]) { result in
@@ -309,8 +326,10 @@ private struct FramePicker: View {
                 }
             }
             if let duration = model.duration, duration > 1 {
-                Slider(value: $seconds, in: 0...max(1, duration - 1))
-                    .accessibilityLabel("Background frame time")
+                Slider(value: $seconds, in: 0...max(1, duration - 1)) {
+                    Text("Background frame time")
+                }
+                .labelsHidden()
             } else {
                 Text("Reading film length…").font(.caption).foregroundStyle(.secondary)
             }
@@ -381,8 +400,13 @@ private struct MenuPreviewPane: View {
             .clipped()
         }
         .aspectRatio(16.0 / 9.0, contentMode: .fit)
-        .clipShape(RoundedRectangle(cornerRadius: 6))
-        .shadow(color: .black.opacity(0.35), radius: 10, y: 3)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.1), lineWidth: 1)
+                .allowsHitTesting(false)
+        )
+        .shadow(color: .black.opacity(0.5), radius: 14, y: 4)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Menu preview")
     }
@@ -474,9 +498,19 @@ final class MenuDesignerModel: ObservableObject {
     typealias PageRenderer = @Sendable (Int, MenuTemplate, URL, [Double], Bool) async throws -> MenuPage
     private let pageRenderer: PageRenderer?
 
-    init(ffmpeg: URL, hdrTransfer: String? = nil, deinterlace: Bool = false, pageRenderer: PageRenderer? = nil) {
+    /// Everything the designer would otherwise ask ffmpeg for.
+    struct OfflineSource {
+        var renderPage: PageRenderer
+        var duration: Double
+        var frame: CGImage
+    }
+    private let offline: OfflineSource?
+
+    init(ffmpeg: URL, hdrTransfer: String? = nil, deinterlace: Bool = false, pageRenderer: PageRenderer? = nil,
+         offline: OfflineSource? = nil) {
         renderer = MenuRenderer(ffmpeg: ffmpeg, hdrTransfer: hdrTransfer, deinterlace: deinterlace)
         self.pageRenderer = pageRenderer
+        self.offline = offline
     }
 
     // MARK: Rendering
@@ -539,10 +573,12 @@ final class MenuDesignerModel: ObservableObject {
     }
 
     func loadDuration(film: URL) async {
+        if let offline { duration = offline.duration; return }
         duration = await renderer.duration(of: film)
     }
 
     func loadFramePreview(film: URL, seconds: Double) async {
+        if let offline { framePreview = offline.frame; return }
         do { try await Task.sleep(nanoseconds: 120_000_000) } catch { return }
         if let image = try? await renderer.previewFrame(film: film, at: seconds) {
             framePreview = image

@@ -40,7 +40,7 @@ enum Entry {
 
 struct LacquerApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @StateObject private var coordinator = EncodeCoordinator()
+    @StateObject private var coordinator = EncodeCoordinator(queueFile: EncodeCoordinator.defaultQueueFile)
 
     var body: some Scene {
         Window(AppInfo.name, id: "main") {
@@ -69,8 +69,9 @@ struct LacquerApp: App {
             CommandMenu("Queue") {
                 Button("Start") { coordinator.start() }
                     .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(!coordinator.hasPendingJobs || coordinator.isRunning || coordinator.tools == nil)
-                Button("Stop") { coordinator.stop() }
+                    .disabled(!coordinator.hasPendingJobs || coordinator.isRunning || coordinator.tools == nil
+                              || coordinator.isRestoring)
+                Button("Stop") { coordinator.requestStop() }
                     .keyboardShortcut(".", modifiers: .command)
                     .disabled(!coordinator.isRunning)
                 Divider()
@@ -108,6 +109,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        // The badge counts discs left while encoding; afterwards it flags
+        // failures until the person comes back to look.
+        if coordinator?.isRunning != true { Notifier.setBadge(nil) }
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
     }
@@ -116,7 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let coordinator, coordinator.isRunning else { return .terminateNow }
         let alert = NSAlert()
         alert.messageText = "Stop encoding and quit?"
-        alert.informativeText = "The current job stops and its partial output is deleted. Jobs still in the queue are not saved."
+        alert.informativeText = "The current disc stops and its partial output is deleted. The rest of the queue is kept for next time."
         // Return keeps encoding; quitting takes a deliberate click.
         alert.addButton(withTitle: "Keep Encoding")
         let quit = alert.addButton(withTitle: "Quit")
@@ -134,7 +141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.reply(toApplicationShouldTerminate: true)
         }
         Task { @MainActor in
-            await coordinator.stopAndWait()
+            await coordinator.stopForQuit()
             replyOnce()
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
@@ -148,6 +155,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // macOS doesn't kill child processes with their parent; without this
         // ffmpeg would keep encoding after the app is gone.
         ProcessRunner.terminateAll()
+        coordinator?.saveQueueNow()
     }
 
     static func showAbout() {

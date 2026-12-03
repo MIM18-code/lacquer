@@ -2,10 +2,18 @@ import SwiftUI
 import UniformTypeIdentifiers
 import AppKit
 
-/// Colors that belong to Lacquer itself. Controls keep the system accent;
-/// lacquer red only appears on the disc graphic.
+/// Colors that belong to Lacquer itself. Lacquer red is the one accent:
+/// controls, the fill and progress bars and the Start button all tint with
+/// `accent`. Status colours stay semantic (green done, orange caution, red
+/// blocked or failed) and always come with an icon. The blue-violet sheen
+/// only appears inside the disc graphic.
 enum LacquerStyle {
-    static let lacquer = Color(red: 0.72, green: 0.13, blue: 0.15)
+    /// Lacquer red, a touch lighter in dark mode so it holds up on grey.
+    static let accent = Color(nsColor: NSColor(name: "LacquerAccent") { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 0xE0 / 255, green: 0x48 / 255, blue: 0x48 / 255, alpha: 1)
+            : NSColor(srgbRed: 0xB0 / 255, green: 0x25 / 255, blue: 0x2A / 255, alpha: 1)
+    })
     static let lacquerBright = Color(red: 0.89, green: 0.25, blue: 0.25)
     static let discBlack = Color(red: 0.094, green: 0.094, blue: 0.106)
     static let discSheen = Color(red: 0.42, green: 0.44, blue: 0.95)
@@ -38,9 +46,9 @@ struct ContentView: View {
                 return true
             }
             .overlay {
-                if isDropTargeted {
+                if isDropTargeted && !coordinator.jobs.isEmpty {
                     RoundedRectangle(cornerRadius: 10)
-                        .strokeBorder(Color.accentColor, lineWidth: 3)
+                        .strokeBorder(LacquerStyle.accent, lineWidth: 3)
                         .padding(6)
                         .allowsHitTesting(false)
                 }
@@ -49,6 +57,7 @@ struct ContentView: View {
         .navigationTitle(AppInfo.name)
         .navigationSubtitle(subtitle)
         .toolbar { toolbar }
+        .tint(LacquerStyle.accent)
         .onAppear { coordinator.loadTools() }
         .alert(coordinator.errorTitle, isPresented: .init(
             get: { coordinator.errorMessage != nil },
@@ -65,7 +74,10 @@ struct ContentView: View {
         if coordinator.isRunning, let job = coordinator.jobs.first(where: { $0.status == .running }) {
             return "Encoding \(job.inputURL.lastPathComponent)"
         }
+        let failed = coordinator.jobs.filter { $0.status == .failed }.count
         switch pending {
+        case 0 where failed == 1: return "1 disc failed"
+        case 0 where failed > 1: return "\(failed) discs failed"
         case 0: return coordinator.jobs.isEmpty ? "Blu-ray discs from a finished master" : "Nothing waiting"
         case 1: return "1 disc waiting"
         default: return "\(pending) discs waiting"
@@ -82,19 +94,25 @@ struct ContentView: View {
             } label: {
                 Label("Add Files", systemImage: "plus")
             }
-            .help("Add masters to the queue")
+            .labelStyle(.titleAndIcon)
+            .help("Add masters to the queue (⌘O)")
 
             Toggle(isOn: $showActivity) {
                 Label("Activity", systemImage: "list.bullet.rectangle")
             }
+            .labelStyle(.titleAndIcon)
             .help("Show what each encode is doing")
-
+        }
+        // Its own item, so the toolbar keeps its button style.
+        ToolbarItem(placement: .primaryAction) {
             if coordinator.isRunning {
-                Button(role: .destructive) {
-                    coordinator.stop()
+                Button {
+                    coordinator.requestStop()
                 } label: {
                     Label("Stop", systemImage: "stop.fill")
                 }
+                .labelStyle(.titleAndIcon)
+                .buttonStyle(.bordered)
                 .disabled(coordinator.stopRequested)
                 .help("Stop the current disc and delete its partial output. The rest of the queue stays. (⌘.)")
             } else {
@@ -103,10 +121,25 @@ struct ContentView: View {
                 } label: {
                     Label("Start", systemImage: "play.fill")
                 }
-                .disabled(!coordinator.hasPendingJobs || coordinator.tools == nil)
-                .help("Encode every waiting disc (⌘↩)")
+                .labelStyle(.titleAndIcon)
+                // The toolbar draws .borderedProminent as a plain toolbar
+                // button, so Start uses a drawn filled style there.
+                .buttonStyle(PrimaryButtonStyle())
+                .disabled(startBlockedReason != nil)
+                .help(startBlockedReason ?? "Encode every waiting disc (⌘↩)")
             }
         }
+    }
+
+    /// Why Start can't run right now, or nil when it can.
+    private var startBlockedReason: String? {
+        if coordinator.tools == nil { return "The encoding tools weren't found." }
+        if coordinator.isRunning { return "Already encoding." }
+        if coordinator.isRestoring { return "Bringing back the saved queue…" }
+        if !coordinator.hasPendingJobs {
+            return coordinator.jobs.isEmpty ? "Add a master first." : "Nothing is waiting. Retry a failed disc to run it again."
+        }
+        return nil
     }
 
     // MARK: - Queue
@@ -123,6 +156,9 @@ struct ContentView: View {
                             job: job,
                             plan: coordinator.plan(for: job),
                             settings: coordinator.settings,
+                            chapterCount: coordinator.chapters(for: job).count,
+                            expanded: coordinator.expandedJobIDs.contains(job.id),
+                            onToggleExpanded: { coordinator.toggleExpanded(job.id) },
                             onRemove: { coordinator.removeJob(job) },
                             onRetry: { coordinator.retry(job) },
                             onReveal: { reveal(job.outputURL) },
@@ -139,9 +175,12 @@ struct ContentView: View {
                                 }
                                 openWindow(id: "menu", value: job.id)
                             },
-                            onRemoveMenu: { coordinator.setMenu(nil, for: job.id) }
+                            onRemoveMenu: { coordinator.setMenu(nil, for: job.id) },
+                            onRevealSource: { reveal(job.inputURL) }
                         )
-                        Divider().padding(.leading, 70)
+                        Divider()
+                            .padding(.leading, 70)
+                            .padding(.trailing, 18)
                     }
                 }
             }
@@ -151,56 +190,122 @@ struct ContentView: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 14) {
+        let dropping = isDropTargeted
+        return VStack(spacing: 14) {
             DiscBadge(status: .done, progress: 1, blocked: false, showsBadge: false)
-                .frame(width: 120, height: 120)
+                .frame(width: 104, height: 104)
                 .accessibilityHidden(true)
-            Text("Drop a finished master here")
+                .padding(.bottom, 4)
+            Text(dropping ? "Release to add" : "Drop finished masters here")
                 .font(.title2.weight(.semibold))
-            Text("ProRes, DNxHR, H.264 or HEVC, in MOV, MP4, MXF or MKV. Each file becomes one disc, and you can check its format, audio and fit before anything encodes.")
+            Text("ProRes, DNxHR, H.264 or HEVC. Each file becomes one disc.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: 400)
+                .help("Lacquer reads " + EncodeCoordinator.videoExtensions.sorted()
+                    .map { "." + $0 }.joined(separator: ", ") + " files.")
             Button("Choose Files…") { pickFiles() }
+                .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .padding(.top, 4)
+            Text("Add masters  ·  Check fit, subtitles and menu  ·  Start (⌘↩)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.top, 2)
             if coordinator.tools == nil {
                 Label("The encoding tools weren't found, so files can't be read.", systemImage: "exclamationmark.triangle.fill")
                     .font(.callout)
                     .foregroundStyle(.orange)
-                    .padding(.top, 8)
+                    .padding(.top, 6)
             }
         }
-        .padding(40)
+        .padding(28)
+        .frame(width: 520)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(dropping ? LacquerStyle.accent.opacity(0.06) : Color.clear)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(dropping ? LacquerStyle.accent : Color.secondary.opacity(0.35),
+                              style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
+        )
+        .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .textBackgroundColor))
     }
 
     private var footer: some View {
-        let pending = coordinator.jobs.filter { $0.status == .pending }
-        let bytes = pending.reduce(Int64(0)) { total, job in
-            let plan = coordinator.plan(for: job)
-            return plan.isBlocked ? total : total + plan.estimatedBytes
-        }
-        let size = formatGB(bytes)
-        return HStack {
-            Text(pending.isEmpty
-                 ? "\(coordinator.jobs.count) in the queue"
-                 : "\(pending.count) waiting, about \(size) to write")
-                .font(.callout)
+        HStack(spacing: 8) {
+            footerSummary
+                .font(.caption)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .layoutPriority(-1)
             Spacer()
             if coordinator.jobs.contains(where: { $0.status.canRetry }) && !coordinator.isRunning {
                 Button("Retry All") { coordinator.retryFailed() }
             }
             Button("Clear Done") { coordinator.clearFinished() }
                 .disabled(!coordinator.jobs.contains { $0.status == .done })
+            if coordinator.isRunning {
+                Button {
+                    coordinator.requestStop()
+                } label: {
+                    Label("Stop", systemImage: "stop.fill")
+                }
+                .disabled(coordinator.stopRequested)
+                .help("Stop the current disc and delete its partial output (⌘.)")
+            } else {
+                Button {
+                    coordinator.start()
+                } label: {
+                    Label("Start", systemImage: "play.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(startBlockedReason != nil)
+                .help(startBlockedReason ?? "Encode every waiting disc (⌘↩)")
+            }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 9)
+        .frame(height: 40)
         .background(.bar)
+    }
+
+    /// "1 encoding · 2 waiting · 1 failed · 1 won't fit · about 46.5 GB to
+    /// write", leaving out the counts that are zero.
+    private var footerSummary: Text {
+        var running = 0, waiting = 0, failed = 0, stopped = 0, blocked = 0, done = 0
+        var bytes: Int64 = 0
+        for job in coordinator.jobs {
+            switch job.status {
+            case .running: running += 1
+            case .done: done += 1
+            case .failed: failed += 1
+            case .cancelled: stopped += 1
+            case .pending:
+                let plan = coordinator.plan(for: job)
+                if plan.isBlocked {
+                    blocked += 1
+                } else {
+                    waiting += 1
+                    bytes += plan.estimatedBytes
+                }
+            }
+        }
+        var parts: [Text] = []
+        if running > 0 { parts.append(Text("\(running) encoding")) }
+        if waiting > 0 { parts.append(Text("\(waiting) waiting")) }
+        if failed > 0 { parts.append(Text("\(failed) failed").foregroundColor(.red)) }
+        if stopped > 0 { parts.append(Text("\(stopped) stopped")) }
+        if blocked > 0 { parts.append(Text("\(blocked) won't fit").foregroundColor(.red)) }
+        if done > 0 && parts.isEmpty { parts.append(Text("\(done) done")) }
+        if bytes > 0 { parts.append(Text("\(formatGB(bytes)) to write")) }
+        guard var line = parts.first else { return Text("") }
+        for part in parts.dropFirst() { line = line + Text(" · ") + part }
+        return line
     }
 
     private var activityPanel: some View {
@@ -281,6 +386,30 @@ struct ContentView: View {
     }
 }
 
+/// A filled lacquer-red button for the toolbar's Start and the menu
+/// designer's Done. Toolbars ignore `.borderedProminent`, and a drawn style
+/// looks the same whatever the window's key state.
+struct PrimaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12.5, weight: .semibold))
+            .foregroundStyle(isEnabled ? Color.white : Color.secondary)
+            .padding(.horizontal, 14)
+            .frame(minWidth: 64, minHeight: 26)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(isEnabled ? LacquerStyle.accent : Color.primary.opacity(0.08))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color.black.opacity(configuration.isPressed ? 0.18 : 0))
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+    }
+}
+
 // MARK: - Menu designer window
 
 /// Hosts the menu designer for one job in its own window. Edits go straight
@@ -324,13 +453,14 @@ struct SettingsSidebar: View {
     @EnvironmentObject private var coordinator: EncodeCoordinator
 
     var body: some View {
+        VStack(spacing: 0) {
         Form {
             Section {
                 Picker("Size", selection: $coordinator.settings.discSize) {
                     Text("BD-25, single layer").tag(DiscSize.bd25)
                     Text("BD-50, dual layer").tag(DiscSize.bd50)
                 }
-                Picker("Write", selection: $coordinator.settings.outputMode) {
+                Picker("Output", selection: $coordinator.settings.outputMode) {
                     Text("BDMV folder").tag(OutputMode.bdmvFolder)
                     Text("Disc image (.iso)").tag(OutputMode.iso)
                     Text("M2TS for Toast").tag(OutputMode.m2tsOnly)
@@ -366,7 +496,10 @@ struct SettingsSidebar: View {
                     Text("Match each master").tag(VideoStandard?.none)
                     ForEach(VideoStandard.allCases) { Text($0.rawValue).tag(VideoStandard?.some($0)) }
                 }
-                Toggle("Two-pass encode", isOn: $coordinator.settings.twoPass)
+                Toggle(isOn: $coordinator.settings.twoPass) {
+                    Text("Two-pass encode")
+                    Text("Takes about twice as long and spends bits more wisely. Leave it on for the final disc.")
+                }
             } header: {
                 Text("Video")
             } footer: {
@@ -382,11 +515,11 @@ struct SettingsSidebar: View {
             } header: {
                 Text("Audio")
             } footer: {
-                Footnote("5.1 uses the rate you pick. Stereo and mono stop at 448 kbps, and 7.1 is folded down to 5.1.")
+                Footnote("640 is the usual choice for 5.1. Stereo and mono stop at 448, and 7.1 folds down to 5.1.")
             }
 
             Section {
-                Picker("Stops", selection: $coordinator.settings.chapters.mode) {
+                Picker("Chapters", selection: $coordinator.settings.chapters.mode) {
                     Text("None").tag(ChaptersMode.none)
                     Text("Every 5 minutes").tag(ChaptersMode.auto5)
                     Text("Every 10 minutes").tag(ChaptersMode.auto10)
@@ -403,19 +536,29 @@ struct SettingsSidebar: View {
             } footer: {
                 Footnote(chaptersHint)
             }
-
-            Section {
-                EmptyView()
-            } footer: {
-                Footnote("Changes apply to every disc that hasn't started. Format, audio and subtitles can also be set on each disc.")
-            }
         }
         .formStyle(.grouped)
+        // Below the form, not a safe-area inset, and without fixedSize:
+        // either one shifted the whole split view upward.
+        if !coordinator.jobs.isEmpty {
+            Divider()
+            // Matches the queue footer's height, so the two bars line up.
+            Text("Settings here apply to discs that haven't started. Each disc can override them.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .minimumScaleFactor(0.9)
+                .padding(.horizontal, 20)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: 40)
+                .background(.bar)
+        }
+        }
     }
 
     private var videoHint: String {
         if coordinator.settings.videoStandard == nil {
-            return "Keeps every frame: 23.976 and 24 fps stay 1080p; 25 and 29.97 fps go on the disc as 1080i carrying whole frames, since Blu-ray has no 1080p at those rates."
+            return "Keeps every frame. 25 and 29.97 fps masters go on the disc as 1080i, the only Blu-ray format at those rates."
         }
         return "Every disc uses this format unless you change it on the disc."
     }
@@ -423,9 +566,12 @@ struct SettingsSidebar: View {
     private var chaptersHint: String {
         switch coordinator.settings.chapters.mode {
         case .none:
-            return "The disc plays straight through with no skip points."
+            return Features.discMenus
+                ? "No skip points, and a disc menu gets no Scenes page."
+                : "No skip points. The disc plays straight through."
         case .auto5, .auto10:
-            return "Next and Previous on the remote jump between stops. There's no on-screen menu."
+            return "Next and Previous on the remote jump between chapters."
+                + (Features.discMenus ? " A disc menu's Scenes page uses them too." : "")
         case .custom:
             return "Separate times with commas or new lines: 1:02:30, 5:30, or seconds."
         }
@@ -436,9 +582,9 @@ struct SettingsSidebar: View {
         case .bdmvFolder:
             return "A folder you can burn with Toast or any Blu-ray authoring app."
         case .iso:
-            return "One disc image, ready for a duplicator or hdiutil burn."
+            return "One disc image for a duplicator or a burning app."
         case .m2tsOnly:
-            return "One video file for building menus in Toast. Chapters aren't included."
+            return "One video file for authoring in Toast. No chapters or menus."
         }
     }
 
@@ -469,7 +615,7 @@ private struct Footnote: View {
 
     var body: some View {
         Text(text)
-            .font(.callout)
+            .font(.caption)
             .foregroundStyle(.secondary)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
@@ -558,10 +704,31 @@ struct DiscBadge: View {
 
 // MARK: - Job row
 
+/// A fixed "now" for the running row's elapsed and remaining time. Only
+/// `--snapshot` sets it, so its renders don't depend on the clock.
+private struct FixedNowKey: EnvironmentKey {
+    static let defaultValue: Date? = nil
+}
+
+extension EnvironmentValues {
+    var fixedNow: Date? {
+        get { self[FixedNowKey.self] }
+        set { self[FixedNowKey.self] = newValue }
+    }
+}
+
 struct JobRow: View {
     let job: EncodeJob
     let plan: EncodePlan
     let settings: EncodeSettings
+    /// Chapter count under the current settings; the menu's Scenes page needs two.
+    var chapterCount: Int = 0
+    /// Shows the format, audio, subtitle and menu controls. Rows start
+    /// closed; failures and warnings show either way, so closing a row
+    /// never hides a problem. Kept by the caller: a lazy stack drops a
+    /// row's own state when it scrolls away.
+    var expanded = false
+    var onToggleExpanded: () -> Void = {}
     let onRemove: () -> Void
     let onRetry: () -> Void
     let onReveal: () -> Void
@@ -573,13 +740,15 @@ struct JobRow: View {
     let onSelectSubtitleLanguage: (String) -> Void
     var onEditMenu: () -> Void = {}
     var onRemoveMenu: () -> Void = {}
+    var onRevealSource: () -> Void = {}
 
     @State private var isHovered = false
+    @Environment(\.fixedNow) private var fixedNow
 
     /// ISO 639-2/B 3-letter codes for the languages a duplication-house disc
     /// is most likely to ship with. Players that filter subtitle tracks by
     /// preferred language need a real tag, not a wildcard "und".
-    private static let subtitleLanguageOptions: [(label: String, code: String)] = [
+    static let subtitleLanguageOptions: [(label: String, code: String)] = [
         ("English",     "eng"),
         ("Spanish",     "spa"),
         ("French",      "fre"),
@@ -597,15 +766,24 @@ struct JobRow: View {
 
     private var info: MediaInfo { job.mediaInfo }
     private var standard: VideoStandard { job.standard(with: settings) }
+    private var outputMode: OutputMode { job.startedOutputMode ?? settings.outputMode }
+    private var isRunning: Bool { job.status == .running }
+
+    /// Caution and blocking warnings, minus a failed job's own reason.
+    private var notices: [PlanWarning] {
+        plan.warnings.filter { $0.level != .info && $0.text != job.errorMessage }
+    }
+    private var infoNotes: [PlanWarning] {
+        plan.warnings.filter { $0.level == .info && $0.text != job.errorMessage }
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
             DiscBadge(status: job.status, progress: job.progress,
                       blocked: job.status == .pending && plan.isBlocked)
                 .frame(width: 38, height: 38)
-                .padding(.top, 1)
 
-            VStack(alignment: .leading, spacing: 9) {
+            VStack(alignment: .leading, spacing: 8) {
                 header
                 sourceLine
                 switch job.status {
@@ -614,12 +792,7 @@ struct JobRow: View {
                 case .done:
                     doneLine
                 case .failed:
-                    Text(job.errorMessage ?? "Failed")
-                        .font(.callout)
-                        .foregroundStyle(.red)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .lineLimit(8)
+                    failureCallout
                 case .cancelled:
                     Text("Stopped. The partial disc was deleted.")
                         .font(.callout)
@@ -628,121 +801,214 @@ struct JobRow: View {
                     DiscFillBar(plan: plan, settings: settings)
                 }
                 if job.status.isEditable {
-                    warnings
-                    controls
+                    // A failed row folds its warnings into the failure block.
+                    if job.status != .failed { noticeCallout }
+                    if expanded {
+                        infoLines
+                        controls
+                            .padding(.top, 2)
+                    } else {
+                        summaryLine
+                    }
                 }
             }
         }
         .padding(.horizontal, 18)
-        .padding(.vertical, 14)
-        .background(isHovered ? Color.primary.opacity(0.03) : .clear)
+        .padding(.vertical, 12)
+        .background(rowBackground)
         .onHover { isHovered = $0 }
+        .contextMenu { contextMenuItems }
     }
 
+    @ViewBuilder
+    private var rowBackground: some View {
+        if isRunning {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(LacquerStyle.accent.opacity(0.05))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+        } else if isHovered {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.primary.opacity(0.05))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+        }
+    }
+
+    // MARK: Header and source
+
     private var header: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
+        HStack(alignment: .center, spacing: 10) {
             Text(job.inputURL.lastPathComponent)
-                .font(.headline)
+                .font(.system(size: 14, weight: .semibold))
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .help(job.inputURL.path)
             Spacer(minLength: 8)
-            HStack(spacing: 12) {
-                if job.status == .done {
-                    iconButton("magnifyingglass", help: "Show the disc in Finder", action: onReveal)
-                }
-                if job.logURL != nil {
+            HStack(spacing: 4) {
+                if job.logURL != nil && job.status != .failed {
                     iconButton("doc.text", help: "Open this disc's log", action: onOpenLog)
                 }
-                if job.status.canRetry {
+                if job.status == .cancelled {
                     iconButton("arrow.clockwise", help: "Put it back in the queue", action: onRetry)
                 }
-                if job.status != .running {
+                if !isRunning {
                     iconButton("xmark", help: "Remove from the queue", action: onRemove)
+                }
+                if job.status.isEditable {
+                    iconButton("chevron.right", help: expanded ? "Hide details" : "Show details", action: toggle)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
             }
             .foregroundStyle(.secondary)
-            .opacity(isHovered || job.status != .pending ? 1 : 0.55)
         }
     }
 
     private var sourceLine: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
             Text(verbatim: "\(info.width)×\(info.height), \(VideoStandard.formatRate(info.frameRate)) fps\(info.sourceIsInterlaced ? " interlaced" : ""), \(formatDuration(info.duration))")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .layoutPriority(1)
             Image(systemName: "arrow.right")
-                .imageScale(.small)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tertiary)
                 .accessibilityLabel("becomes")
-            Text("\(standard.shortName), \((job.startedOutputMode ?? settings.outputMode).rowName)")
-                .foregroundStyle(.primary)
+            OutputTag(text: "\(standard.shortName) · \(outputMode.rowName)")
         }
-        .font(.callout)
-        .foregroundStyle(.secondary)
         .monospacedDigit()
-        .lineLimit(1)
     }
 
+    // MARK: Status lines
+
     private var runningLine: some View {
-        HStack(spacing: 6) {
-            Text(job.stage.rawValue)
-            Text("\(Int(job.progress * 100))%")
-                .monospacedDigit()
-                .foregroundStyle(.primary)
-            if let eta = remainingText {
-                Text(eta).monospacedDigit()
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 10) {
+                    CapsuleBar(fraction: job.progress, color: LacquerStyle.accent)
+                        .frame(width: DiscFillBar.barWidth)
+                    Text("\(Int(job.progress * 100))%")
+                        .font(.callout.weight(.semibold))
+                        .monospacedDigit()
+                    Text(job.stage.rawValue)
+                        .font(.callout)
+                }
+                Text(timingText(now: fixedNow ?? context.date))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
             }
         }
-        .font(.callout)
-        .foregroundStyle(.secondary)
+        .accessibilityElement(children: .combine)
     }
 
     private var doneLine: some View {
-        Text(job.outputURL?.lastPathComponent ?? "Done")
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .truncationMode(.middle)
+        HStack(spacing: 6) {
+            if let output = job.outputURL {
+                Button(action: onReveal) {
+                    Label(output.lastPathComponent, systemImage: "folder")
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.primary)
+                .help("Show \(output.lastPathComponent) in Finder")
+                if let size = Self.fileSize(output) {
+                    Text("·").foregroundStyle(.tertiary)
+                    Text(formatGB(size))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+            } else {
+                Text("Done").foregroundStyle(.secondary)
+            }
+        }
+        .font(.callout)
     }
 
-    private var remainingText: String? {
-        guard let start = job.startedAt, job.progress > 0.02, job.progress < 1 else { return nil }
-        let elapsed = Date().timeIntervalSince(start)
+    /// An ISO or M2TS file's size on disk. Nil for a BDMV folder: adding it
+    /// up means walking the whole tree, which doesn't belong on the main thread.
+    static func fileSize(_ url: URL) -> Int64? {
+        guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .totalFileAllocatedSizeKey]),
+              values.isDirectory == false,
+              let size = values.totalFileAllocatedSize
+        else { return nil }
+        return Int64(size)
+    }
+
+    /// "about 1 hr, 11 min left · elapsed 0:51:40". Reads `now` from the
+    /// timeline, so it ticks between progress updates.
+    private func timingText(now: Date) -> String {
+        guard let start = job.startedAt else { return "Starting…" }
+        let elapsed = max(0, now.timeIntervalSince(start))
+        let elapsedText = "Elapsed \(formatDuration(elapsed))"
+        guard job.progress >= 0.02, job.progress < 1 else { return "Estimating… · \(elapsedText)" }
         let remaining = elapsed * (1 - job.progress) / job.progress
-        guard remaining >= 5 else { return nil }
+        guard remaining >= 5 else { return elapsedText }
         let f = DateComponentsFormatter()
         f.allowedUnits = remaining >= 3600 ? [.hour, .minute] : [.minute, .second]
         f.unitsStyle = .short
-        return f.string(from: remaining).map { "about \($0) left" }
+        guard let left = f.string(from: remaining) else { return elapsedText }
+        return "About \(left) left · \(elapsedText)"
     }
 
-    private func iconButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 12, weight: .semibold))
-                .frame(width: 18, height: 18)
-                .contentShape(Rectangle())
+    // MARK: Callouts
+
+    private var failureCallout: some View {
+        Callout(tint: .red, symbol: "xmark.octagon.fill") {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(job.errorMessage ?? "The encode failed.")
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(8)
+                ForEach(Array(notices.enumerated()), id: \.offset) { _, w in
+                    Label {
+                        Text(w.text).fixedSize(horizontal: false, vertical: true)
+                    } icon: {
+                        Image(systemName: icon(for: w.level)).foregroundStyle(color(for: w.level))
+                    }
+                    .foregroundStyle(.secondary)
+                }
+                HStack(spacing: 8) {
+                    Button("Retry", action: onRetry)
+                        .help("Put it back in the queue")
+                    if job.logURL != nil {
+                        Button("Show Log", action: onOpenLog)
+                            .help("Open this disc's log")
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
         }
-        .buttonStyle(.borderless)
-        .help(help)
-        .accessibilityLabel(help)
     }
 
     @ViewBuilder
-    private var warnings: some View {
-        if !plan.warnings.isEmpty {
-            VStack(alignment: .leading, spacing: 5) {
-                // A failed job already shows its reason; don't repeat it.
-                ForEach(Array(plan.warnings.filter { $0.text != job.errorMessage }.enumerated()), id: \.offset) { _, w in
-                    Label {
-                        Text(w.text)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } icon: {
-                        Image(systemName: icon(for: w.level))
-                            .foregroundStyle(color(for: w.level))
+    private var noticeCallout: some View {
+        if !notices.isEmpty {
+            let blocking = notices.contains { $0.level == .blocking }
+            Callout(tint: blocking ? .red : .orange,
+                    symbol: blocking ? "xmark.octagon.fill" : "exclamationmark.triangle.fill") {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(notices.enumerated()), id: \.offset) { _, w in
+                        Text(w.text).fixedSize(horizontal: false, vertical: true)
                     }
-                    .font(.callout)
-                    .foregroundStyle(w.level == .info ? .secondary : .primary)
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var infoLines: some View {
+        ForEach(Array(infoNotes.enumerated()), id: \.offset) { _, w in
+            Label {
+                Text(w.text).fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: "info.circle")
+            }
+            .font(.callout)
+            .foregroundStyle(.secondary)
         }
     }
 
@@ -762,12 +1028,71 @@ struct JobRow: View {
         }
     }
 
+    // MARK: Collapsed summary
+
+    private var summaryLine: some View {
+        Button(action: toggle) {
+            Text(summaryText)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Show format, audio, subtitle and menu settings")
+    }
+
+    private var summaryText: String {
+        var parts: [String] = []
+        if let override = job.standardOverride {
+            parts.append(override.shortName)
+        } else if let sidebar = settings.videoStandard {
+            parts.append("Sidebar format (\(sidebar.shortName))")
+        } else {
+            parts.append("Match master")
+        }
+        parts.append(info.label(for: job.audioSource))
+        if job.subtitleURL != nil {
+            let language = Self.subtitleLanguageOptions.first { $0.code == job.subtitleLanguageCode }?.label
+            parts.append(language.map { "\($0) subtitles" } ?? "subtitles")
+        } else {
+            parts.append("no subtitles")
+        }
+        if Features.discMenus {
+            if let menu = job.menu, outputMode != .m2tsOnly {
+                parts.append("\(menu.style.displayName) menu")
+            } else {
+                parts.append("no menu")
+            }
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func toggle() {
+        withAnimation(.easeOut(duration: 0.18)) { onToggleExpanded() }
+    }
+
+    // MARK: Controls
+
+    private func iconButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .semibold))
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+
     private var controls: some View {
         let suggested = VideoStandard.suggested(forFrameRate: info.frameRate,
                                                 interlaced: info.sourceIsInterlaced)
         let followLabel = settings.videoStandard.map { "Sidebar setting (\($0.shortName))" }
             ?? "Match master (\(suggested.shortName))"
-        return Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 6) {
+        return Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 7) {
             GridRow {
                 fieldLabel("Format")
                 Picker("Format for \(job.inputURL.lastPathComponent)", selection: Binding(
@@ -786,6 +1111,7 @@ struct JobRow: View {
                 if options.count == 1, let only = options.first {
                     Text(only.label)
                         .font(.callout)
+                        .lineLimit(1)
                 } else {
                     Picker("Audio for \(job.inputURL.lastPathComponent)", selection: Binding(
                         get: { job.audioSource },
@@ -807,8 +1133,8 @@ struct JobRow: View {
                             .font(.callout)
                             .lineLimit(1)
                             .truncationMode(.middle)
-                            .frame(maxWidth: 220, alignment: .leading)
-                            .fixedSize(horizontal: true, vertical: false)
+                            .layoutPriority(-1)
+                            .help(sub.path)
                         Picker("Subtitle language", selection: Binding(
                             get: { job.subtitleLanguageCode.isEmpty ? "eng" : job.subtitleLanguageCode },
                             set: { onSelectSubtitleLanguage($0) }
@@ -820,46 +1146,58 @@ struct JobRow: View {
                         .labelsHidden()
                         .fixedSize()
                         .help("The language players show for this subtitle track")
-                        Button("Remove", action: onClearSubtitle)
-                            .buttonStyle(.link)
+                        textButton("Remove", help: "Take the subtitles off this disc", action: onClearSubtitle)
                     }
                 } else {
-                    HStack(spacing: 8) {
-                        Button("Add .srt…", action: onAttachSubtitle)
-                        Text("Viewers can turn them on and off.")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
+                    Button("Add .srt…", action: onAttachSubtitle)
+                        .help("Soft subtitles that viewers can turn on and off")
                 }
             }
             if Features.discMenus {
                 GridRow {
                     fieldLabel("Menu")
-                    if let menu = job.menu {
-                        HStack(spacing: 8) {
-                            Text("\(menu.style.displayName)\(menu.title.isEmpty ? "" : ", “\(menu.title)”")")
-                                .font(.callout)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                .frame(maxWidth: 260, alignment: .leading)
-                                .fixedSize(horizontal: true, vertical: false)
-                            Button("Edit…", action: onEditMenu)
-                            Button("Remove", action: onRemoveMenu)
-                                .buttonStyle(.link)
-                        }
-                    } else {
-                        HStack(spacing: 8) {
-                            Button("Add Menu…", action: onEditMenu)
-                            Text("Without one, the disc plays as soon as it's inserted.")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
+                    menuCell
                 }
             }
         }
         .controlSize(.small)
-        .padding(.top, 2)
+    }
+
+    @ViewBuilder
+    private var menuCell: some View {
+        if outputMode == .m2tsOnly {
+            // The menu stays on the job, ready if the output changes back.
+            Text("Menus need a BDMV folder or ISO")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } else if let menu = job.menu {
+            HStack(spacing: 8) {
+                Text(menuSummary(menu))
+                    .font(.callout)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutPriority(-1)
+                Button("Edit…", action: onEditMenu)
+                textButton("Remove", help: "The disc plays as soon as it's inserted", action: onRemoveMenu)
+            }
+        } else {
+            Button("Add Menu…", action: onEditMenu)
+                .help("Without a menu, the disc plays as soon as it's inserted")
+        }
+    }
+
+    private func menuSummary(_ menu: MenuTemplate) -> String {
+        var text = menu.style.displayName
+        if !menu.title.isEmpty { text += ", “\(menu.title)”" }
+        if menu.includeScenes && chapterCount < 2 { text += ". No Scenes page: chapters are off" }
+        return text
+    }
+
+    private func textButton(_ title: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .buttonStyle(.borderless)
+            .foregroundStyle(LacquerStyle.accent)
+            .help(help)
     }
 
     private func fieldLabel(_ text: String) -> some View {
@@ -867,6 +1205,87 @@ struct JobRow: View {
             .font(.callout)
             .foregroundStyle(.secondary)
             .gridColumnAlignment(.trailing)
+    }
+
+    // MARK: Context menu
+
+    @ViewBuilder
+    private var contextMenuItems: some View {
+        if job.status == .done, job.outputURL != nil {
+            Button("Show in Finder", action: onReveal)
+        }
+        if job.logURL != nil {
+            Button("Show Log", action: onOpenLog)
+        }
+        Button("Show Source in Finder", action: onRevealSource)
+        if job.status.canRetry {
+            Divider()
+            Button("Retry", action: onRetry)
+        }
+        if !isRunning {
+            Divider()
+            Button("Remove", action: onRemove)
+        }
+    }
+}
+
+// MARK: - Row components
+
+/// The one bar style: a 6-pt capsule track with a coloured fill. Used for
+/// disc fill and encode progress.
+struct CapsuleBar: View {
+    let fraction: Double
+    let color: Color
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.primary.opacity(0.09))
+                Capsule()
+                    .fill(color)
+                    .frame(width: max(6, geo.size.width * min(max(fraction, 0), 1)))
+                    .animation(.linear(duration: 0.4), value: fraction)
+            }
+        }
+        .frame(height: 6)
+        .accessibilityHidden(true)
+    }
+}
+
+/// What the master becomes: "1080p24 · BDMV folder".
+struct OutputTag: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.caption.weight(.medium))
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(Color.primary.opacity(0.07)))
+    }
+}
+
+/// A tinted block for a failure or a warning that needs attention.
+struct Callout<Content: View>: View {
+    let tint: Color
+    let symbol: String
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: symbol)
+                .foregroundStyle(tint)
+                .accessibilityHidden(true)
+            content
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(.callout)
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(tint.opacity(tint == .orange ? 0.10 : 0.08))
+        )
     }
 }
 
@@ -878,6 +1297,8 @@ struct JobRow: View {
 struct DiscFillBar: View {
     let plan: EncodePlan
     let settings: EncodeSettings
+
+    static let barWidth: CGFloat = 170
 
     var body: some View {
         let mbps = Double(plan.videoBitrate) / 1_000_000
@@ -892,17 +1313,9 @@ struct DiscFillBar: View {
             let disc = settings.discSize
             let fraction = min(Double(plan.estimatedBytes) / Double(disc.capacityBytes), 1)
             let capacity = disc == .bd25 ? "25 GB" : "50 GB"
-            HStack(spacing: 12) {
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.primary.opacity(0.08))
-                        Capsule()
-                            .fill(fillColor)
-                            .frame(width: max(6, geo.size.width * fraction))
-                    }
-                }
-                .frame(width: 150, height: 6)
-                .accessibilityHidden(true)
+            HStack(spacing: 10) {
+                CapsuleBar(fraction: fraction, color: fillColor)
+                    .frame(width: Self.barWidth)
                 Text(plan.isBlocked
                      ? "Won't fit on \(disc.shortName)"
                      : "\(size) of \(capacity), video at \(rate)")
@@ -917,6 +1330,8 @@ struct DiscFillBar: View {
     private var fillColor: Color {
         if plan.isBlocked { return .red }
         if plan.videoBitrate < BluRayEncoder.videoBitrateQualityFloor { return .orange }
-        return Color.accentColor.opacity(0.75)
+        // Neutral when the disc fits: the accent belongs to the encode that is running,
+        // so a waiting row shouldn't look like it has started.
+        return Color.secondary.opacity(0.55)
     }
 }

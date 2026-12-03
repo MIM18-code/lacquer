@@ -6,11 +6,17 @@ import AppKit
 /// The encode itself lives in `EncodePipeline`.
 @MainActor
 final class EncodeCoordinator: ObservableObject {
-    @Published var jobs: [EncodeJob] = []
+    @Published var jobs: [EncodeJob] = [] {
+        didSet {
+            scheduleQueueSave()
+            // Removing or retrying a disc mid-run changes how many are left.
+            if runningJobID != nil { updateRunBadge() }
+        }
+    }
     @Published var runningJobID: UUID?
     @Published var log: String = ""
-    @Published var settings = EncodeSettings.load() {
-        didSet { if settings != oldValue { settings.save() } }
+    @Published var settings: EncodeSettings {
+        didSet { if settings != oldValue { settings.save(to: defaults) } }
     }
     @Published var errorMessage: String?
     /// Headline for the alert showing `errorMessage`.
@@ -18,11 +24,42 @@ final class EncodeCoordinator: ObservableObject {
     @Published var tools: ExternalTools?
     @Published var capabilities: BluRayEncoder.Capabilities = .none
     @Published private(set) var stopRequested = false
+    /// Queue rows showing their format, audio, subtitle and menu controls.
+    @Published var expandedJobIDs: Set<UUID> = []
 
-    private var runTask: Task<Void, Never>?
+    /// The queue run. Internal so tests can stand in a run without encoding.
+    var runTask: Task<Void, Never>?
     /// Files being probed right now, so the same file added twice at once
     /// (Open With plus a drop) becomes one job.
     private var loading: Set<URL> = []
+    /// Files added while the saved queue is coming back; they're added
+    /// after it, so a master already in it isn't added twice.
+    private var deferredInputs: [URL] = []
+
+    /// Where settings are loaded from and saved to. Snapshot and tests pass
+    /// their own suite so they never touch the user's preferences.
+    let defaults: UserDefaults
+    /// Where the queue is saved between launches; nil keeps it in memory
+    /// only (Snapshot, tests).
+    let queueFile: URL?
+    /// False for `--snapshot`, which brings stand-in tools: the window's
+    /// onAppear would otherwise swap in this Mac's tools or raise the
+    /// missing-tools alert.
+    let discoversTools: Bool
+
+    init(defaults: UserDefaults = .standard, queueFile: URL? = nil, discoversTools: Bool = true) {
+        self.defaults = defaults
+        self.queueFile = queueFile
+        self.discoversTools = discoversTools
+        self.settings = EncodeSettings.load(from: defaults)
+    }
+
+    /// ~/Library/Application Support/Lacquer/queue.json
+    static var defaultQueueFile: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Lacquer", isDirectory: true)
+            .appendingPathComponent("queue.json")
+    }
 
     var isRunning: Bool { runTask != nil }
     var hasPendingJobs: Bool { jobs.contains { $0.status == .pending } }
@@ -30,12 +67,19 @@ final class EncodeCoordinator: ObservableObject {
     // MARK: - Setup
 
     func loadTools() {
+        guard discoversTools else { return }
         do {
             let found = try ToolLocator.locate()
             tools = found
             Task {
                 let caps = await ToolLocator.capabilities(ffmpeg: found.ffmpeg)
                 self.capabilities = caps
+            }
+            if !didRestoreQueue {
+                didRestoreQueue = true
+                // Set here, not in the task, so Start and adds wait from now.
+                isRestoring = true
+                Task { await restoreQueue() }
             }
         } catch {
             tools = nil
@@ -63,6 +107,10 @@ final class EncodeCoordinator: ObservableObject {
     }
 
     func loadInputs(_ urls: [URL]) async {
+        if isRestoring {
+            deferredInputs += urls
+            return
+        }
         // Expand dropped folders one level so a folder of reels works.
         var files: [URL] = []
         for url in urls {
@@ -102,22 +150,35 @@ final class EncodeCoordinator: ObservableObject {
         defer { loading.remove(key) }
         do {
             let info = try await MediaProbe(ffprobe: tools.ffprobe).probe(url)
-            let job = EncodeJob(inputURL: url, mediaInfo: info)
+            var job = EncodeJob(inputURL: url, mediaInfo: info)
+            // A master held back because its drive was offline gets its saved
+            // choices when the drive comes back and it's added again.
+            if let index = unrestored.firstIndex(where: {
+                URL(fileURLWithPath: $0.inputPath).standardizedFileURL == key
+            }) {
+                unrestored[index].apply(to: &job)
+                unrestored.remove(at: index)
+            }
             jobs.append(job)
-            appendLog(String(
-                format: "+ %@  %d×%d  %@ fps%@  %@  %@",
-                url.lastPathComponent,
-                info.width, info.height,
-                VideoStandard.formatRate(info.frameRate),
-                info.sourceIsInterlaced ? " interlaced" : "",
-                info.videoCodec,
-                formatDuration(info.duration)
-            ))
-            appendLog("    audio: \(info.label(for: job.audioSource))")
+            logAdded(job)
             return nil
         } catch {
             return Self.unreadableMessage(for: url, error: error)
         }
+    }
+
+    private func logAdded(_ job: EncodeJob) {
+        let info = job.mediaInfo
+        appendLog(String(
+            format: "+ %@  %d×%d  %@ fps%@  %@  %@",
+            job.inputURL.lastPathComponent,
+            info.width, info.height,
+            VideoStandard.formatRate(info.frameRate),
+            info.sourceIsInterlaced ? " interlaced" : "",
+            info.videoCodec,
+            formatDuration(info.duration)
+        ))
+        appendLog("    audio: \(info.label(for: job.audioSource))")
     }
 
     /// ffprobe's own errors ("moov atom not found") mean little to most
@@ -173,9 +234,14 @@ final class EncodeCoordinator: ObservableObject {
 
     // MARK: - Queue management
 
+    func toggleExpanded(_ id: UUID) {
+        if expandedJobIDs.contains(id) { expandedJobIDs.remove(id) } else { expandedJobIDs.insert(id) }
+    }
+
     func removeJob(_ job: EncodeJob) {
         guard job.status != .running else { return }
         jobs.removeAll { $0.id == job.id }
+        expandedJobIDs.remove(job.id)
     }
 
     func retry(_ job: EncodeJob) {
@@ -201,7 +267,7 @@ final class EncodeCoordinator: ObservableObject {
     // MARK: - Run
 
     func start() {
-        guard runTask == nil, tools != nil else { return }
+        guard runTask == nil, tools != nil, !isRestoring else { return }
         // A chosen output folder that can't be written would fail every
         // job in turn; catch it once, up front.
         if let folder = settings.outputFolder {
@@ -213,6 +279,7 @@ final class EncodeCoordinator: ObservableObject {
             }
         }
         stopRequested = false
+        Notifier.requestAuthorizationIfNeeded()
         runTask = Task { [weak self] in
             // A pop-up menu applies its new value a beat after it closes, so
             // "pick BDMV, press ⌘↩" could start with the old setting. Give
@@ -221,6 +288,33 @@ final class EncodeCoordinator: ObservableObject {
             if !Task.isCancelled { await self?.runQueue() }
             self?.runTask = nil
         }
+    }
+
+    /// The toolbar, footer and Queue › Stop (⌘.) come here. Past 5% the
+    /// encode is real work, so ask before throwing it away; Return keeps
+    /// encoding. Quit goes through `stopForQuit()`; it asks on its own.
+    func requestStop() {
+        guard isRunning, !stopRequested else { return }
+        guard let job = jobs.first(where: { $0.status == .running }), job.progress >= 0.05 else {
+            stop()
+            return
+        }
+        guard confirmStop(job) else { return }
+        // The queue keeps going while the alert is up. If the confirmed disc
+        // finished and the next one started, the next one keeps encoding.
+        if isRunning, runningJobID == job.id { stop() }
+    }
+
+    /// Asks whether to stop `job`. Tests replace it so no alert shows.
+    var confirmStop: (EncodeJob) -> Bool = { job in
+        let alert = NSAlert()
+        alert.messageText = "Stop and delete the partial disc?"
+        alert.informativeText = "\(job.inputURL.lastPathComponent) is \(Int(job.progress * 100))% encoded. Stopping deletes what's done so far. The rest of the queue stays."
+        alert.addButton(withTitle: "Keep Encoding")
+        let stop = alert.addButton(withTitle: "Stop")
+        stop.hasDestructiveAction = true
+        alert.alertStyle = .warning
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     /// Stops the running job (its partial output is deleted) and leaves the
@@ -238,6 +332,15 @@ final class EncodeCoordinator: ObservableObject {
         await task.value
     }
 
+    /// Quit: marks the disc encoding now to run again next launch and stops
+    /// it in the same step, then saves. A disc already stopped with Stop
+    /// stays stopped.
+    func stopForQuit() async {
+        if !stopRequested { interruptedByQuit = runningJobID }
+        await stopAndWait()
+        saveQueueNow()
+    }
+
     private func runQueue() async {
         // Keep the Mac awake for the whole queue; idle sleep would pause
         // a multi-hour encode.
@@ -249,17 +352,30 @@ final class EncodeCoordinator: ObservableObject {
 
         var finished = 0
         var failed = 0
+        var names: [String] = []
         while !Task.isCancelled,
               let job = jobs.first(where: { $0.status == .pending }) {
+            updateRunBadge()
             let ok = await run(job)
+            if ok || !Task.isCancelled {
+                names.append(job.inputURL.deletingPathExtension().lastPathComponent)
+            }
             if ok { finished += 1 } else if !Task.isCancelled { failed += 1 }
         }
+        // Failures stay on the badge until the person comes back to look;
+        // if Lacquer is in front, they're already looking.
+        Notifier.setBadge(stopRequested || NSApp.isActive ? nil : failed)
         if finished + failed > 0 && !stopRequested {
-            NSApp.requestUserAttention(.informationalRequest)
+            Notifier.queueFinished(done: finished, failed: failed, names: names)
             appendLog(failed == 0
                 ? "Queue finished: \(finished) done."
                 : "Queue finished: \(finished) done, \(failed) failed.")
         }
+    }
+
+    /// While encoding, the Dock badge counts the discs left, this one included.
+    private func updateRunBadge() {
+        Notifier.setBadge(jobs.filter { $0.status == .pending || $0.status == .running }.count)
     }
 
     private func run(_ job: EncodeJob) async -> Bool {
@@ -326,6 +442,146 @@ final class EncodeCoordinator: ObservableObject {
             }
             return false
         }
+    }
+
+    // MARK: - Saved queue
+
+    private var didRestoreQueue = false
+    /// True while the saved queue is being probed back in. Start waits, and
+    /// files added meanwhile go in after it.
+    @Published private(set) var isRestoring = false
+    /// Set once the saved queue has been read, or found absent. Until then
+    /// nothing is written, so a launch that never restores (the tools are
+    /// missing) can't save an empty queue over the real one.
+    private(set) var queueLoaded = false
+    /// Saved entries whose drive isn't connected. They're written back
+    /// unchanged so a later launch, with the drive, can restore them.
+    private var unrestored: [SavedJob] = []
+    private var saveTask: Task<Void, Never>?
+    private var lastSaved: Data?
+    /// The job a quit stopped. It's saved as pending, not stopped, so it
+    /// runs again next time.
+    private(set) var interruptedByQuit: UUID?
+
+    /// Saves at most every half second. Progress updates change `jobs`
+    /// constantly but not what's saved, so unchanged JSON isn't rewritten.
+    private func scheduleQueueSave() {
+        guard queueFile != nil, queueLoaded, !isRestoring, saveTask == nil else { return }
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard let self else { return }
+            self.saveTask = nil
+            self.saveQueueNow()
+        }
+    }
+
+    func saveQueueNow() {
+        guard let queueFile, queueLoaded, !isRestoring else { return }
+        var saved = jobs.compactMap { SavedJob($0, interrupted: $0.id == interruptedByQuit) }
+        let inQueue = Set(saved.map(\.inputPath))
+        saved += unrestored.filter { !inQueue.contains($0.inputPath) }
+        guard let data = try? JSONEncoder().encode(saved), data != lastSaved else { return }
+        do {
+            try FileManager.default.createDirectory(at: queueFile.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            try data.write(to: queueFile, options: .atomic)
+            lastSaved = data
+        } catch {
+            appendLog("Couldn't save the queue: \(error.localizedDescription)")
+        }
+    }
+
+    /// Probes each saved master again and puts the saved choices back. The
+    /// restored discs appear together once every probe is done, ahead of
+    /// anything added meanwhile.
+    func restoreQueue() async {
+        isRestoring = true
+        let report = await restoreSavedJobs()
+        isRestoring = false
+        lastSaved = nil
+        saveQueueNow()
+        if let report {
+            errorTitle = report.title
+            errorMessage = report.message
+        }
+        let deferred = deferredInputs
+        deferredInputs = []
+        if !deferred.isEmpty { await loadInputs(deferred) }
+    }
+
+    /// Returns the alert for discs that didn't come back, if any.
+    private func restoreSavedJobs() async -> (title: String, message: String)? {
+        guard let queueFile else { return nil }
+        guard FileManager.default.fileExists(atPath: queueFile.path) else {
+            queueLoaded = true
+            return nil
+        }
+        guard let tools, let data = try? Data(contentsOf: queueFile) else { return nil }
+        guard let saved = try? JSONDecoder().decode([SavedJob].self, from: data) else {
+            // Nothing in it can come back, so it may be replaced.
+            appendLog("The saved queue couldn't be read; starting with an empty queue.")
+            queueLoaded = true
+            return nil
+        }
+        var restored: [EncodeJob] = []
+        var kept: [SavedJob] = []
+        var offline: [String] = []
+        var missing: [String] = []
+        var unreadable: [String] = []
+        var seen: Set<String> = []
+        for entry in saved {
+            let url = URL(fileURLWithPath: entry.inputPath)
+            guard seen.insert(url.standardizedFileURL.path).inserted else { continue }
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                if Self.isOnDisconnectedVolume(url) {
+                    kept.append(entry)
+                    offline.append(url.lastPathComponent)
+                } else {
+                    missing.append(url.lastPathComponent)
+                }
+                continue
+            }
+            do {
+                var job = EncodeJob(inputURL: url, mediaInfo: try await MediaProbe(ffprobe: tools.ffprobe).probe(url))
+                entry.apply(to: &job)
+                restored.append(job)
+            } catch {
+                unreadable.append(Self.unreadableMessage(for: url, error: error))
+            }
+        }
+        // A master added some other way before the restore keeps its own job.
+        let present = Set(jobs.filter { $0.status != .done }.map { $0.inputURL.standardizedFileURL })
+        restored.removeAll { present.contains($0.inputURL.standardizedFileURL) }
+        for job in restored { logAdded(job) }
+        unrestored = kept
+        queueLoaded = true
+        jobs = restored + jobs
+
+        let count = offline.count + missing.count + unreadable.count
+        guard count > 0 else { return nil }
+        var lines: [String] = []
+        if !offline.isEmpty {
+            lines.append((offline.count == 1 ? "This master is on a drive that isn't connected: "
+                                              : "These masters are on a drive that isn't connected: ")
+                         + offline.joined(separator: ", ")
+                         + ". Connect the drive and open Lacquer again to bring \(offline.count == 1 ? "it" : "them") back.")
+        }
+        if !missing.isEmpty {
+            lines.append((missing.count == 1 ? "This master is missing: " : "These masters are missing: ")
+                         + missing.joined(separator: ", ") + ".")
+        }
+        lines += unreadable
+        return (count == 1 ? "1 disc wasn't restored" : "\(count) discs weren't restored",
+                lines.joined(separator: "\n\n"))
+    }
+
+    /// True for a file under /Volumes/<name> when that volume isn't
+    /// mounted: an external drive or share that's unplugged, not a file
+    /// that was moved or deleted.
+    nonisolated static func isOnDisconnectedVolume(_ url: URL) -> Bool {
+        let parts = url.standardizedFileURL.pathComponents
+        guard parts.count > 3, parts[1] == "Volumes" else { return false }
+        return !FileManager.default.fileExists(atPath: "/Volumes/" + parts[2])
     }
 
     // MARK: - Helpers
