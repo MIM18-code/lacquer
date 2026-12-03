@@ -301,7 +301,7 @@ struct ContentView: View {
         if stopped > 0 { parts.append(Text("\(stopped) stopped")) }
         if blocked > 0 { parts.append(Text("\(blocked) won't fit").foregroundColor(.red)) }
         if done > 0 && parts.isEmpty { parts.append(Text("\(done) done")) }
-        if bytes > 0 { parts.append(Text("about \(formatGB(bytes)) to write")) }
+        if bytes > 0 { parts.append(Text("\(formatGB(bytes)) to write")) }
         guard var line = parts.first else { return Text("") }
         for part in parts.dropFirst() { line = line + Text(" · ") + part }
         return line
@@ -897,7 +897,7 @@ struct JobRow: View {
                         .truncationMode(.middle)
                 }
                 .buttonStyle(.borderless)
-                .foregroundStyle(LacquerStyle.accent)
+                .foregroundStyle(.primary)
                 .help("Show \(output.lastPathComponent) in Finder")
                 if let size = Self.fileSize(output) {
                     Text("·").foregroundStyle(.tertiary)
@@ -1315,6 +1315,8 @@ struct DiscFillBar: View {
     private var fillColor: Color {
         if plan.isBlocked { return .red }
         if plan.videoBitrate < BluRayEncoder.videoBitrateQualityFloor { return .orange }
-        return LacquerStyle.accent
+        // Neutral when the disc fits: the accent belongs to the encode that is running,
+        // so a waiting row shouldn't look like it has started.
+        return Color.secondary.opacity(0.55)
     }
 }
