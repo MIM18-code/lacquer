@@ -111,10 +111,11 @@ PY
 chapter_marks() { python3 "$WORK/chapters.py" "$1/BDMV" "$FP"; }
 
 cat > "$WORK/moves.py" <<'PY'
-"""moves.py A B: whether two 64x36 grey frames differ by more than compression does."""
+"""moves.py A B: whether two 64x36 grey frames differ by more than compression
+does. A still page scores 0.02, the test pattern's thin moving lines about 1.8."""
 import sys
 a, b = (open(p, "rb").read() for p in sys.argv[1:])
-print("yes" if a and len(a) == len(b) and sum(abs(x - y) for x, y in zip(a, b)) / len(a) > 2 else "no")
+print("yes" if a and len(a) == len(b) and sum(abs(x - y) for x, y in zip(a, b)) / len(a) > 0.5 else "no")
 PY
 moves() {  # does the picture change between 1 s and 3 s?
     local t
@@ -326,15 +327,10 @@ extras_iso() { extras_disc iso; }
 extras_designed() {
     echo "== extras on the designer's menu"
     extras_sources
-    local args n
+    local args
     extras_args
     run --mode bdmv "${args[@]}" --menu titleCard || return 0
-    n="$(buttons playExtra)"
-    if [ "$n" = 0 ]; then
-        skip "the designer's menu has no buttons for the extras, so there is nothing to play them from"
-        return 0
-    fi
-    check "buttons that play an extra" "$n" "2"
+    check "buttons that play an extra" "$(buttons playExtra)" "2"
     menu_check "extras titleCard" "$(output)"
 }
 
@@ -348,10 +344,8 @@ moving_menu() {
 JSON
     run --mode bdmv --input "$FX/feature.mp4" --chapters "0:00,0:02,0:04" --menu-template "$FX/template.json" || return 0
     local s; s="$(output)/BDMV/STREAM"
-    if [ "$(moves "$s/01000.m2ts")" != yes ]; then
-        skip "the main page's clip isn't moving, so neither it nor the menu's sound can be checked"
-        return 0
-    fi
+    check "main page moves" "$(moves "$s/01000.m2ts")" "yes"
+    check "scenes page is a still" "$(moves "$s/01001.m2ts")" "no"
     check "main page clip" "$(probe "$s/01000.m2ts" v:0 r_frame_rate), $(seconds "$s/01000.m2ts") s" "24000/1001, 5 s"
     local n
     for n in 01000 01001; do
