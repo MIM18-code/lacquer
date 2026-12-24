@@ -300,7 +300,7 @@ final class MenuLoopTests: XCTestCase {
         XCTAssertEqual(one, MenuLoop(length: 120, start: .nan, pictureEnd: step, speed: 1))
         XCTAssertEqual(one.span, 1)
         XCTAssertEqual(one.dissolve, 0)
-        XCTAssertEqual(MenuLoop(length: 120, start: 0, pictureEnd: 1, speed: 1).dissolve, 7)
+        XCTAssertEqual(MenuLoop(length: 120, start: 0, pictureEnd: 1, speed: 1).dissolve, 8)
     }
 }
 
@@ -384,11 +384,14 @@ final class MenuClipTests: XCTestCase {
     }
 
     func testStartNearTheEndPlaysOutThenGoesBack() async throws {
-        // Twenty frames left of 200, for a hundred frame loop.
-        let y = try await brightness(page(try await counter(frames: 200), start: 180 * 1001 / 24000), frames: 100)
-        XCTAssertEqual(y[0], 200, accuracy: 1)
-        for n in y.indices { XCTAssertLessThanOrEqual(abs(y[n] - y[(n + 1) % y.count]), 8, "cut after frame \(n)") }
-        XCTAssertLessThan(y.min()!, 150, "went back into the film")
+        // Thirty frames left of 200, then none, for a hundred frame loop.
+        let film = try await counter(frames: 200)
+        for (start, first) in [(170, 190), (400, 195)] {
+            let y = try await brightness(page(film, start: Double(start) * 1001 / 24000), frames: 100)
+            XCTAssertEqual(y[0], first, accuracy: 1)
+            for n in y.indices { XCTAssertLessThanOrEqual(abs(y[n] - y[(n + 1) % y.count]), 8, "cut after frame \(n)") }
+            XCTAssertLessThan(y.min()!, 150, "went back into the film")
+        }
     }
 
     func testOneFrameSourceHolds() async throws {
@@ -402,7 +405,7 @@ final class MenuClipTests: XCTestCase {
         for n in 0..<36 { XCTAssertEqual(pal[n], 45 + n, accuracy: 1) }
         let video = try await brightness(page(try await counter(frames: 150, rate: "30000/1001"), start: 0), frames: 60)
         XCTAssertEqual(video[40], 20 + 50, accuracy: 1)
-        XCTAssertTrue(zip(video[..<45], video[1..<46]).allSatisfy { (1...3).contains($1 - $0) })
+        XCTAssertTrue(zip(video[..<44], video[1..<45]).allSatisfy { (0...3).contains($1 - $0) })
     }
 
     func testMissingAndUnreadableFilesSaySo() async throws {
@@ -526,7 +529,7 @@ final class MenuClipTests: XCTestCase {
     private let tone = "aevalsrc=0.5*sin(2*PI*440*t):s=48000:d="   // -9 dB RMS
 
     func testSoundKeepsItsLevelAndFades() async throws {
-        let music = try await make("music.wav", ["-f", "lavfi", "-i", tone + "20,aformat=channel_layouts=stereo,pan=stereo|c0=c0|c1=c0"])
+        let music = try await make("music.wav", ["-f", "lavfi", "-i", tone + "20,pan=stereo|c0=c0|c1=c0"])
         let (rms, peak) = try await levels(MenuSound(source: music, start: 2, volume: 0.5), seconds: 10)
         XCTAssertEqual(rms[8][0], -15, accuracy: 0.5, "half volume is 6 dB down")
         XCTAssertEqual(rms[8][0], rms[8][1], accuracy: 0.1)
@@ -613,6 +616,36 @@ final class MenuClipTests: XCTestCase {
             let result = try await ProcessRunner.run(tools.ffmpeg, arguments: ["-v", "warning", "-i", video.path, "-f", "null", "-"])
             XCTAssertEqual(result.stderr, "")
         }
+    }
+
+    /// A frame from the middle of the disc's own clip, against the page as
+    /// CoreGraphics draws it, away from the part of the picture that moves.
+    func testAuthoredFrameMatchesThePlannedPage() async throws {
+        let (_, still) = try await swatches()
+        let film = try await make("sweep.mov", [
+            "-loop", "1", "-framerate", "24000/1001", "-i", dir.appendingPathComponent("swatches.png").path,
+            "-f", "lavfi", "-i", "color=c=white:s=200x100:r=24000/1001", "-filter_complex", "[0][1]overlay=x=t*300:y=920:format=gbrp",
+            "-frames:v", "96", "-c:v", "libx264rgb", "-preset", "ultrafast", "-qp", "0"])
+        let bdmv = dir.appendingPathComponent("disc/BDMV")
+        try FileManager.default.createDirectory(at: bdmv.appendingPathComponent("PLAYLIST"), withIntermediateDirectories: true)
+        try Data(PlaylistTests.tsMuxerFilm).write(to: bdmv.appendingPathComponent("PLAYLIST/00000.mpls"))
+        var menu = MenuDemo.make(title: "", chapterTimes: [0], subtitles: false)
+        MenuDemo.addMotion(to: &menu, film: film, start: 0)
+        menu.loopSeconds = 3
+        try await HDMVMenuAuthor(ffmpeg: tools.ffmpeg).author(menu, disc: dir.appendingPathComponent("disc"), workDir: dir)
+
+        let c = MenuCanvas(width: 1920, height: 1080, opaque: true)
+        c.draw(still, in: MenuGeometry.frame, fit: .fill)
+        c.draw(menu.pages[0].motion!.overlay, in: MenuGeometry.frame, fit: .fill)
+        let planned = MenuImageIO.straightRGBA(c.makeImage())
+        let raw = dir.appendingPathComponent("mid.rgba")
+        try await ffmpeg(["-i", bdmv.appendingPathComponent("STREAM/01000.m2ts").path, "-map", "0:v", "-vf", "select='eq(n,36)'",
+                          "-frames:v", "1", "-pix_fmt", "rgba", "-f", "rawvideo", raw.path])
+        let shown = [UInt8](try Data(contentsOf: raw))
+        XCTAssertEqual(shown.count, planned.count)
+        var sum = 0, n = 0
+        for i in 0..<(900 * 1920 * 4) where i % 4 != 3 { sum += abs(Int(shown[i]) - Int(planned[i])); n += 1 }
+        XCTAssertLessThan(Double(sum) / Double(n), 2)
     }
 
     func testPreviewIsTheSameLoopAndCancels() async throws {

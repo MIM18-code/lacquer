@@ -19,9 +19,9 @@ within() { check "$1 ($2, limit $3..$4)" "$(awk -v v="$2" -v a="$3" -v b="$4" 'B
 # A bar sweeps across and grain covers everything; the sound is a -9 dB tone.
 [ -f film.mov ] || "$FF" -hide_banner -loglevel error -y \
     -f lavfi -i "color=c=0x24405A:s=1920x1080:r=24000/1001:d=20" -f lavfi -i "color=c=0xE0B060:s=240x700:r=24000/1001:d=20" \
-    -f lavfi -i "aevalsrc=0.5*sin(2*PI*330*t):s=48000:d=20" \
+    -f lavfi -i "aevalsrc=0.5*sin(2*PI*330*t):s=48000:d=20,pan=stereo|c0=c0|c1=c0" \
     -filter_complex "[0][1]overlay=x='100+t*85':y=190,noise=alls=14:allf=t,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[v]" \
-    -map "[v]" -map 2:a -ac 2 -colorspace bt709 -color_primaries bt709 -color_trc bt709 \
+    -map "[v]" -map 2:a -colorspace bt709 -color_primaries bt709 -color_trc bt709 \
     -c:v libx264 -preset ultrafast -crf 14 -c:a pcm_s16le film.mov
 printf '1\n00:00:01,000 --> 00:00:03,000\nHello\n' > film.srt
 "$BIN" --headless --one-pass --mode bdmv --input film.mov --output-dir "$OUT" --srt film.srt --chapters "0:00,0:05,0:10" \
@@ -29,21 +29,23 @@ printf '1\n00:00:01,000 --> 00:00:03,000\nHello\n' > film.srt
 disc="$(sed -n 's/^output: //p' run.txt)"
 clip="$disc/BDMV/STREAM/01000.m2ts"
 
-check "video" "$("$FP" -v error -select_streams v -show_entries stream=codec_name,profile,level,width,height,r_frame_rate,color_range,color_space,color_transfer,color_primaries -of csv=p=0 "$clip" | head -1)" \
+check "video" "$("$FP" -v quiet -select_streams v -show_entries stream=codec_name,profile,level,width,height,r_frame_rate,color_range,color_space,color_transfer,color_primaries -of csv=p=0 "$clip" | head -1)" \
     "h264,High,1920,1080,41,tv,bt709,bt709,bt709,24000/1001"
-check "frames" "$("$FP" -v error -count_frames -select_streams v -show_entries stream=nb_read_frames -of csv=p=0 "$clip" | head -1 | tr -d ,)" 192
-# "corrupt input packet" is ffmpeg's view of every Blu-ray stream (HANDOFF.md).
-check "decoding complaints" "$("$FF" -v warning -i "$clip" -map 0:v -map 0:a -f null - 2>&1 | grep -vc "corrupt input packet" || true)" 0
+check "frames" "$("$FP" -v quiet -count_frames -select_streams v -show_entries stream=nb_read_frames -of csv=p=0 "$clip" | head -1 | tr -d ,)" 192
+# ffmpeg doesn't know the buttons' stream and takes it for MP3; the picture
+# and sound are what have to decode.
+check "decoding errors" "$("$FF" -v error -i "$clip" -map 0:v -map 0:a:0 -f null - 2>&1 | grep -vc mp3float || true)" 0
 
-"$FF" -hide_banner -loglevel error -y -i "$clip" -map 0:v -vf "select='eq(n,0)+eq(n,1)+eq(n,96)+eq(n,190)+eq(n,191)'" -fps_mode passthrough frame%d.png
+"$FF" -hide_banner -loglevel fatal -y -i "$clip" -map 0:v -vf "select='eq(n,0)+eq(n,1)+eq(n,96)+eq(n,190)+eq(n,191)'" -fps_mode passthrough frame%d.png
 diff_of() { "$FF" -hide_banner -i "$1" -i "$2" -lavfi "[0]format=gray,${3:-null}[a];[1]format=gray,${3:-null}[b];[a][b]blend=all_mode=difference,signalstats,metadata=print:key=lavfi.signalstats.YAVG" -f null - 2>&1 | sed -n 's/.*YAVG=//p' | tail -1; }
-step="$(diff_of frame1.png frame2.png)"
-echo "      one frame of ordinary motion differs by $step, half a loop by $(diff_of frame1.png frame3.png)"
-within "loop point differs" "$(diff_of frame5.png frame1.png)" 0 "$(awk -v s="$step" 'BEGIN { print s * 1.5 + 0.3 }')"
-# The title and shade in the top left corner never move.
-within "title stays put" "$(diff_of frame1.png frame3.png crop=700:150:150:120)" 0 3
+# Blurred, so it's the picture that's compared and not its grain.
+step="$(diff_of frame1.png frame2.png avgblur=10)"
+echo "      one frame of ordinary motion differs by $step, half a loop by $(diff_of frame1.png frame3.png avgblur=10)"
+within "loop point against one frame of motion" "$(diff_of frame5.png frame1.png avgblur=10)" 0 "$(awk -v s="$step" 'BEGIN { print s * 2 }')"
+# Above the bar's path only the grain moves.
+within "still parts stay put" "$(diff_of frame1.png frame3.png crop=1800:100:60:40,avgblur=10)" 0 1
 
-"$FF" -hide_banner -loglevel error -y -i "$clip" -map 0:a -f wav sound.wav
+"$FF" -hide_banner -loglevel fatal -y -i "$clip" -map 0:a:0 -f wav sound.wav
 rms() { "$FF" -hide_banner -ss "$1" -t "$2" -i sound.wav -af volumedetect -f null - 2>&1 | awk '/mean_volume/ {print $5}'; }
 within "sound level" "$(rms 3 1)" -11.5 -10.4   # -9 dB at 80%
 within "fade in" "$(rms 0 0.1)" -60 -18

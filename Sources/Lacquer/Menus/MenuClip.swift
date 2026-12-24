@@ -118,14 +118,15 @@ struct MenuLoop: Equatable, Sendable {
         // A container's length can be a hair under its last frame's end.
         let slack = 0.05
         let total = max(1, Int(pictureEnd / step + slack))
-        // To the millisecond, as the page's still was read.
+        self.length = length
+        dissolve = min(24, length / 4, total / 3)
+        // To the millisecond, as the page's still was read. A start in the
+        // file's last moments moves back to leave room for a dissolve.
         var begin = start.isFinite ? (max(0, start) * 1000).rounded() / 1000 : 0
-        begin = min(begin, max(0, pictureEnd - step))
+        begin = min(begin, max(0, pictureEnd - Double(dissolve + 1) * step))
         let left = max(1, Int((pictureEnd - begin) / step + slack))
         let before = Int(begin / step + 1e-6)
 
-        self.length = length
-        dissolve = min(24, length / 4, total / 3)
         if left >= length {
             lead = min(before, dissolve)
         } else {
@@ -137,15 +138,17 @@ struct MenuLoop: Equatable, Sendable {
         openAt = max(0, ((begin - Double(lead) * step) * 1e6).rounded(.down) / 1e6)
     }
 
-    // The graphs below number frames from 0 and call them N (in blend and
-    // setpts) or n (in select and enable).
+    // The graphs below number frames from 0. That's N in setpts and n in
+    // select and enable, but blend's own N runs one ahead, so its weights
+    // work the number out from the time.
 
     private static let retime = "settb=1001/24000,setpts=N"
+    private static let blendFrame = "round(T*24000/1001)"
 
     /// The last `dissolve` frames give way to the ones before the first.
     private var closing: String {
         let from = length - dissolve
-        return "[body][early]blend=all_expr='A+(B-A)*(N-\(from)+1)/\(dissolve)+0.5':enable='gte(n,\(from))'"
+        return "[body][early]blend=all_expr='A+(B-A)*(\(Self.blendFrame)-\(from)+1)/\(dissolve)+0.5':enable='gte(n,\(from))'"
     }
 
     /// The frames before the clip's first, moved to the clip's end. When the
@@ -180,7 +183,7 @@ struct MenuLoop: Equatable, Sendable {
         return [
             "[0:v]select='lt(n,\(span))+gte(mod(n,\(span)),\(dissolve))',\(Self.retime),\(body)[leaving]",
             "[1:v]select='lt(mod(n,\(span)),\(period))',\(Self.retime),\(body)[coming]",
-            "[leaving][coming]blend=all_expr='A+(B-A)*(\(phase("N"))+1)/\(dissolve)+0.5':"
+            "[leaving][coming]blend=all_expr='A+(B-A)*(\(phase(Self.blendFrame))+1)/\(dissolve)+0.5':"
                 + "enable='gte(n+\(lead),\(period))*lt(\(phase("n")),\(dissolve))'[body]",
             early(of: "[2:v]"),
             "\(closing)[loop]"
