@@ -9,13 +9,15 @@ enum HeadlessCLI {
            [--audio auto|N|mono5.1|mono5.1-film|monostereo|silence] [--audio-kbps 448|640]
            [--one-pass] [--chapters none|5|10|"00:00,05:30"] [--srt FILE] [--srt-lang eng]
            [--menu fullFrame|titleCard|typographic [--menu-title TEXT] [--menu-subtitle TEXT]]
-           [--menu-demo [--menu-loop SECONDS]] [--plan-only]
+           [--menu-demo [--menu-loop SECONDS] [--menu-motion SECONDS]] [--plan-only]
            --headless --iso-from BDMV_FOLDER --output FILE.iso [--label NAME]
 
     --menu designs a menu in one of the three styles, with a still from the
     film as the background, exactly as the app's menu designer would;
     --menu-demo adds a generated menu (Play, Scenes, Subtitles) to the disc;
     --menu-loop 0 makes it a still menu instead of a 30 s loop (600 s at most).
+    --menu-motion plays the film, with its sound, behind the generated menu,
+    from that many seconds in.
     --iso-from writes an existing BDMV folder as a UDF 2.50 disc image.
     """
 
@@ -136,6 +138,9 @@ enum HeadlessCLI {
                     return fail("--menu-loop takes 0 (a still menu) to \(Int(HDMVMenuAuthor.maxLoopSeconds)) seconds", code: 2)
                 }
                 request.menu?.loopSeconds = seconds
+            }
+            if let start = opts["--menu-motion"].flatMap(Double.init) {
+                MenuDemo.addMotion(to: &request.menu!, film: input, start: start)
             }
         }
         request.writesMenuMap = request.wantsMenu

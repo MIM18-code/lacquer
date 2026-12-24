@@ -5,18 +5,19 @@ import Foundation
 /// into the app:
 ///
 ///     Lacquer --menu-render FILM OUTDIR [--chapters N] [--title T] [--subtitle S] [--at SECONDS] [--guides]
+///     Lacquer --menu-motion-preview FILM OUT.mp4 [--at SECONDS] [--loop SECONDS]
 ///     Lacquer --menu-designer FILM [--chapters N] [--no-srt]
 enum MenuDebug {
     static func isMenuCommand(_ args: [String]) -> Bool {
-        args.contains("--menu-render") || args.contains("--menu-designer")
+        ["--menu-render", "--menu-motion-preview", "--menu-designer"].contains { args.contains($0) }
     }
 
-    /// Runs the requested menu command. `--menu-render` exits when done;
-    /// `--menu-designer` opens a window.
+    /// Runs the requested menu command. `--menu-designer` opens a window;
+    /// the others exit when done.
     static func run(_ args: [String]) {
-        if args.contains("--menu-render") {
+        if !args.contains("--menu-designer") {
             Task {
-                let code = await render(args)
+                let code = args.contains("--menu-render") ? await render(args) : await motionPreview(args)
                 exit(code)
             }
             dispatchMain()
@@ -43,6 +44,26 @@ enum MenuDebug {
     static func chapters(count: Int, duration: Double) -> [Double] {
         guard count > 0 else { return [] }
         return (0..<count).map { (duration * Double($0) / Double(count)).rounded(.down) }
+    }
+
+    static func motionPreview(_ args: [String]) async -> Int32 {
+        guard let i = args.firstIndex(of: "--menu-motion-preview"), i + 2 < args.count, let ffmpeg = ffmpegURL() else {
+            print("usage: --menu-motion-preview FILM OUT.mp4 [--at SECONDS] [--loop SECONDS]")
+            return 2
+        }
+        let film = URL(fileURLWithPath: args[i + 1])
+        var menu = MenuDemo.make(title: "", chapterTimes: [0], subtitles: false)
+        MenuDemo.addMotion(to: &menu, film: film, start: option("--at", in: args).flatMap(Double.init) ?? 0)
+        let started = Date()
+        do {
+            try await MenuMotionVideo.preview(of: menu.pages[0], loopSeconds: option("--loop", in: args).flatMap(Double.init) ?? 20,
+                                              sound: menu.sound, ffmpeg: ffmpeg, to: URL(fileURLWithPath: args[i + 2]))
+        } catch {
+            print("failed: \(error.localizedDescription)")
+            return 1
+        }
+        print(String(format: "preview in %.2f s", Date().timeIntervalSince(started)))
+        return 0
     }
 
     static func render(_ args: [String]) async -> Int32 {

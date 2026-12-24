@@ -1,7 +1,4 @@
-import CoreGraphics
 import Foundation
-import ImageIO
-import UniformTypeIdentifiers
 
 /// Adds HDMV menus to a BDMV folder tsMuxeR has already written with the
 /// film as playlist 00000. tsMuxeR keeps the film's clip, chapters, audio
@@ -225,32 +222,28 @@ struct HDMVMenuAuthor {
         }
 
         let loops = menu.loopSeconds > 0
-        let frames = loops
-            ? max(24, Int((menu.loopSeconds * 24000 / 1001).rounded()))
-            : 24
-        let seconds = Double(frames) * 1001 / 24000
-        let silence = workDir.appendingPathComponent("menu-silence.ac3")
-        try await runFFmpeg([
-            "-hide_banner", "-y", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
-            "-t", String(format: "%.3f", seconds + 0.1),
-            "-c:a", "ac3", "-b:a", "192k", "-f", "ac3", silence.path
-        ], name: "ffmpeg menu silence", logger: logger)
+        let maker = MenuClip(ffmpeg: ffmpeg, workDir: workDir, logger: logger)
+        let sources = MenuSourceCache(ffmpeg: ffmpeg)
+        let frames = MenuClip.frames(loopSeconds: menu.loopSeconds)
+        let seconds = MenuClip.seconds(frames: frames)
+        var sound: MenuClip.Sound?
+        if let wanted = menu.sound {
+            sound = try await maker.decode(wanted, menu: menu.pages, seconds: seconds, sources: sources)
+        }
+        let audioFrames = try await maker.ac3(sound, seconds: seconds)
         var map = MenuMap(filmPlaylist: Self.filmPlaylist, firstPage: menu.firstPage, loops: loops,
                           filmSubtitles: film.subtitleStreams > 0, pages: [])
-        let allAudio = M2TSMuxer.ac3Frames(try Data(contentsOf: silence))
-        let audioFrames = Array(allAudio.prefix(Int((seconds * 48000 / 1536).rounded(.up))))
 
         for (p, page) in menu.pages.enumerated() {
             try Task.checkCancellation()
             let number = Self.menuPlaylist(page: p)
             let name = Self.clipName(number)
 
-            let png = workDir.appendingPathComponent("menu-\(p).png")
-            try Self.writePNG(page.background, to: png)
             let h264 = workDir.appendingPathComponent("menu-\(p).h264")
-            try await runFFmpeg(Self.backgroundArguments(png: png, frames: frames, output: h264),
-                                name: "ffmpeg menu page \(p + 1)", logger: logger)
+            try await maker.render(page, frames: frames, name: "menu-\(p)", sources: sources,
+                                  output: MenuClip.discVideo(moving: page.motion != nil, to: h264))
             let units = M2TSMuxer.accessUnits(h264: try Data(contentsOf: h264))
+            guard units.count == frames else { throw MenuClipError.shortClip(frames: units.count, wanted: frames) }
 
             let buttons = page.buttons.enumerated().map { b, button in
                 let links = nav.neighbours[p][b]
@@ -303,49 +296,5 @@ struct HDMVMenuAuthor {
     private func write(_ data: Data, _ bdmv: URL, _ path: String) throws {
         try data.write(to: bdmv.appendingPathComponent(path))
         try data.write(to: bdmv.appendingPathComponent("BACKUP/" + path))
-    }
-
-    /// ffmpeg arguments for a still background: 1080p23.976 H.264 that meets
-    /// the Blu-ray constraints (level 4.1, four slices, HRD, AUDs, SPS/PPS
-    /// on every IDR, one-second GOPs). No B-frames, so decode order is
-    /// display order and every frame's DTS equals its PTS.
-    static func backgroundArguments(png: URL, frames: Int, output: URL) -> [String] {
-        let x264 = [
-            "bluray-compat=1", "level=4.1", "keyint=24", "min-keyint=24", "scenecut=0",
-            "bframes=0", "ref=1", "aud=1", "nal-hrd=vbr", "repeat-headers=1",
-            "colorprim=bt709", "transfer=bt709", "colormatrix=bt709", "slices=4"
-        ].joined(separator: ":")
-        return [
-            "-hide_banner", "-y",
-            "-loop", "1", "-framerate", "24000/1001", "-i", png.path,
-            "-frames:v", "\(frames)",
-            "-vf", "scale=1920:1080:out_color_matrix=bt709:out_range=tv,format=yuv420p",
-            "-c:v", "libx264", "-preset", "medium", "-tune", "stillimage",
-            "-profile:v", "high", "-level:v", "4.1",
-            "-crf", "16", "-maxrate", "15000k", "-bufsize", "15000k",
-            "-x264-params", x264,
-            "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
-            "-f", "h264", output.path
-        ]
-    }
-
-    static func writePNG(_ image: CGImage, to url: URL) throws {
-        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
-            throw MenuError.invalid("can't write \(url.lastPathComponent)")
-        }
-        CGImageDestinationAddImage(dest, image, nil)
-        guard CGImageDestinationFinalize(dest) else { throw MenuError.invalid("can't write \(url.lastPathComponent)") }
-    }
-
-    private func runFFmpeg(_ args: [String], name: String, logger: RunLogger?) async throws {
-        let recorder = logger?.beginSubprocess(name: name, executable: ffmpeg, arguments: args)
-        do {
-            let result = try await ProcessRunner.run(ffmpeg, arguments: args,
-                                                     onStderrLine: { recorder?.recordStderr($0) })
-            recorder?.finish(exitCode: result.exitCode)
-        } catch {
-            recorder?.finish(exitCode: -1)
-            throw error
-        }
     }
 }
