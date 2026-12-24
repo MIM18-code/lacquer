@@ -286,23 +286,27 @@ struct BluRayEncoder {
 
     // MARK: - Audio
 
-    /// ffmpeg arguments (minus `-progress` and the output path) that turn the
-    /// chosen audio source into AC-3. Single streams with more than six
-    /// channels are downmixed to 5.1 by ffmpeg's standard matrix; discrete
-    /// mono tracks are joined into one program in the given channel order.
     /// Filter that lines the audio up with the video. The raw AC-3 and
     /// H.264 streams both start at zero, so a track that begins later (or
     /// earlier) than the picture in the source has to be padded (or trimmed)
     /// here, or it plays out of sync on the disc.
+    ///
+    /// ffmpeg counts time from whichever stream in the file starts first, and
+    /// that can be one the disc doesn't use. So the trim zeroes the track's
+    /// own clock before it measures.
     static func syncFilter(audioStart: Double, videoStart: Double) -> String? {
         let offset = audioStart - videoStart
         guard offset.isFinite, abs(offset) >= 0.001 else { return nil }
         if offset > 0 {
             return "adelay=delays=\(Int((offset * 1000).rounded())):all=1"
         }
-        return String(format: "atrim=start=%.6f,asetpts=PTS-STARTPTS", -offset)
+        return String(format: "asetpts=PTS-STARTPTS,atrim=start=%.6f,asetpts=PTS-STARTPTS", -offset)
     }
 
+    /// ffmpeg arguments (minus `-progress` and the output path) that turn the
+    /// chosen audio source into AC-3. Single streams with more than six
+    /// channels are downmixed to 5.1 by ffmpeg's standard matrix; discrete
+    /// mono tracks are joined into one program in the given channel order.
     static func audioArguments(
         source: AudioSource,
         input: URL,

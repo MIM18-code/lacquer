@@ -259,7 +259,7 @@ final class ReviewRegressionTests: XCTestCase {
 
     func testLateAudioIsPaddedAndEarlyAudioTrimmed() {
         XCTAssertEqual(BluRayEncoder.syncFilter(audioStart: 1.0, videoStart: 0), "adelay=delays=1000:all=1")
-        XCTAssertEqual(BluRayEncoder.syncFilter(audioStart: 0, videoStart: 0.5), "atrim=start=0.500000,asetpts=PTS-STARTPTS")
+        XCTAssertEqual(BluRayEncoder.syncFilter(audioStart: 0, videoStart: 0.5), "asetpts=PTS-STARTPTS,atrim=start=0.500000,asetpts=PTS-STARTPTS")
         XCTAssertNil(BluRayEncoder.syncFilter(audioStart: 0.0004, videoStart: 0))
 
         var late = AudioStreamInfo(ffmpegIndex: 1, codec: "pcm", channels: 2, layout: "stereo")

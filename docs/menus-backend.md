@@ -60,14 +60,14 @@ A player runs a button's commands on its next read of the disc. A second activat
 - **Loop.** The clip opens on the frame at `start` and its last second dissolves into the second before `start`, so the last frame leads into the first. With `start` at 0 there's nothing before it, so the first frame holds under the dissolve. A source that runs out dissolves back to up to a loop's length before its end and carries on. That case renders a copy of the stretch it needs first, so a two second clip isn't decoded thirty times.
 - **Rate.** 24p and 25p play at 23.976 frame for frame. Music taken from the same 25p file is slowed with it, pitch kept. Other rates drop frames. Interlaced sources go through their fields, which drops more evenly.
 - **Encode.** CRF 17, peak 15 Mbit/s with a 15 Mbit buffer, closed one-second GOPs, up to three B-frames that nothing refers to, four slices, level 4.1. Noise at the peak comes to about 16 Mbit/s with the sound and transport stream.
-- **Sound.** Decoded once from `start` through the pipeline's track mapping, folded to stereo, limited to -1.5 dBFS, scaled by `volume`, 0.4 s fade in, 2 s fade out before the loop point or the end of the music, whichever is first.
+- **Sound.** Decoded once from `start`, or from where the picture really starts when that's its own sound, through the pipeline's track mapping, folded to stereo, limited to -1.5 dBFS, scaled by `volume`, 0.4 s fade in, 2 s fade out before the loop point or the end of the music, whichever is first.
 
 `Tests/LacquerTests/MenuMotionTests.swift` has a model of the player's buffers (`ClipModel`). It reads a clip's packets and fails when a frame arrives after its decode time, a buffer overflows, PCR and arrival times differ, or packets come faster than 48 Mbit/s. It runs on a synthetic minute at the peak rate and on clips authored from noisy moving video. `Scripts/menu-check/motion_check.sh LACQUER OUT_DIR` authors a whole disc with `--menu-demo --menu-motion` and checks the clip and its navigation.
 
 ## Contract notes for the designer
 
 - `setSubtitles` buttons are rejected when the film has no subtitle track, `playChapter(n)` when n is past the last chapter, and `playExtra(n)` when the disc has no extra n. `MenuContent.extras` holds the extras that go on the disc, in title order.
-- Each page's button images share one palette of 255 colours plus transparent. Pages with more colours are median-cut reduced, without dithering. Flat colours and clean alpha look best.
+- Each page's button images share one palette of 254 colours plus transparent. Entry 255 is never used, because players draw it as transparent. Pages with more colours are median-cut reduced, without dithering. Flat colours and clean alpha look best.
 - Every state image must match its button's `rect` size, and the rect must lie inside 1920×1080. Fractional rects are rounded.
 - `loopSeconds` above 0 loops the background clip. 0 or less plays a one-second clip and holds it with an infinite still (`--menu-demo --menu-loop 0`).
 - Menus are always 1080p23.976, whatever the film's format.
