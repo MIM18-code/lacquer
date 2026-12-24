@@ -4,6 +4,8 @@ import SwiftUI
 struct DiscWorkspace: View {
     let job: EncodeJob
     @EnvironmentObject private var coordinator: EncodeCoordinator
+    /// Whether the disc list was clicked since the tab was opened or clicked.
+    @State private var listWasClicked = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -18,7 +20,9 @@ struct DiscWorkspace: View {
                 // Each disc gets its own view state: scrolling, open popovers.
                 .id(job.id)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(TabKeyboard())
         }
+        .onChange(of: coordinator.tab) { _ in listWasClicked = false }
     }
 
     private var tabs: some View {
@@ -39,11 +43,47 @@ struct DiscWorkspace: View {
     private var tabContent: some View {
         switch coordinator.tab {
         case .disc: DiscTab(job: job)
-        case .chapters: ChaptersEditor(jobID: job.id)
+        case .chapters: ChaptersEditor(jobID: job.id, listWasClicked: $listWasClicked)
         case .menu: MenuStudio(jobID: job.id)
         case .extras: ExtrasEditor(jobID: job.id)
         }
     }
+}
+
+/// Takes the keyboard from the disc list when the tab is clicked. Little in
+/// a tab takes it by itself, and in the list Delete removes the whole disc.
+private struct TabKeyboard: NSViewRepresentable {
+    final class Holder: NSView {
+        private var monitor: Any?
+
+        override var acceptsFirstResponder: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+                MainActor.assumeIsolated { self?.clicked(event) }
+                return event
+            }
+        }
+
+        private func clicked(_ event: NSEvent) {
+            guard let window, event.window === window, window.firstResponder is NSTableView,
+                  bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+            window.makeFirstResponder(self)
+        }
+
+        func stop() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+    }
+
+    func makeNSView(context: Context) -> Holder { Holder() }
+    func updateNSView(_ view: Holder, context: Context) {}
+    static func dismantleNSView(_ view: Holder, coordinator: ()) { view.stop() }
 }
 
 private struct DiscHeader: View {

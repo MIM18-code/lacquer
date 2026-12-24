@@ -3,12 +3,13 @@ import SwiftUI
 /// The workspace's Chapters tab: the film, its chapters, and a timeline.
 struct ChaptersEditor: View {
     let jobID: UUID
+    @Binding var listWasClicked: Bool
     @EnvironmentObject private var coordinator: EncodeCoordinator
 
     var body: some View {
         if let job = coordinator.jobs.first(where: { $0.id == jobID }) {
             // A new disc gets a new player; the old one stops with its view.
-            ChaptersWorkspace(model: ChaptersModel(job: job, coordinator: coordinator)).id(jobID)
+            ChaptersWorkspace(model: ChaptersModel(job: job, coordinator: coordinator), listWasClicked: $listWasClicked).id(jobID)
         }
     }
 }
@@ -16,6 +17,7 @@ struct ChaptersEditor: View {
 struct ChaptersWorkspace: View {
     @EnvironmentObject private var coordinator: EncodeCoordinator
     @StateObject private var model: ChaptersModel
+    @Binding private var listWasClicked: Bool
     @FocusState private var naming: Int?
     @State private var isFilling = false
     @State private var isShowingKeys = false
@@ -27,8 +29,9 @@ struct ChaptersWorkspace: View {
         var text: String
     }
 
-    init(model: @autoclosure @escaping () -> ChaptersModel) {
+    init(model: @autoclosure @escaping () -> ChaptersModel, listWasClicked: Binding<Bool> = .constant(false)) {
         _model = StateObject(wrappedValue: model())
+        _listWasClicked = listWasClicked
     }
 
     var body: some View {
@@ -64,7 +67,7 @@ struct ChaptersWorkspace: View {
             }
         }
         .background(Color(nsColor: .textBackgroundColor))
-        .background(ChapterKeyListener(onKey: press, onClose: model.player.close))
+        .background(ChapterKeyListener(listWasClicked: $listWasClicked, onKey: press, onClose: model.player.close))
         .overlay {
             if isDropTargeted { DropHint(text: "Import a chapter list, or add films as new discs") }
         }

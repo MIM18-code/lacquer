@@ -71,13 +71,17 @@ enum ChapterKey: Equatable {
 /// Listens for the tab's keys while its window is in front and no text is
 /// being typed, and says when the window closes.
 struct ChapterKeyListener: NSViewRepresentable {
+    /// Whether the disc list was clicked more recently than this tab. Only
+    /// then are Delete, Return, Space and the up and down arrows the list's.
+    @Binding var listWasClicked: Bool
     var onKey: (ChapterKey) -> Void
     var onClose: () -> Void
 
     final class Listener: NSView {
         var onKey: (ChapterKey) -> Void = { _ in }
         var onClose: () -> Void = {}
-        private var monitor: Any?
+        var listWasClicked: Binding<Bool> = .constant(false)
+        private var monitors: [Any] = []
         private var closing: NSObjectProtocol?
 
         override var acceptsFirstResponder: Bool { true }
@@ -87,25 +91,47 @@ struct ChapterKeyListener: NSViewRepresentable {
             super.viewDidMoveToWindow()
             stop()
             guard let window else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                MainActor.assumeIsolated { self?.take(event) ?? false } ? nil : event
-            }
+            monitors = [
+                NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                    MainActor.assumeIsolated { self?.take(event) ?? false } ? nil : event
+                },
+                NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+                    MainActor.assumeIsolated { self?.clicked(event) }
+                    return event
+                }
+            ].compactMap { $0 }
             closing = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window,
                                                              queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.onClose() }
             }
             DispatchQueue.main.async { [weak self] in
-                // Otherwise a new window puts the cursor in the first name.
-                guard let self, let window = self.window, window.firstResponder === window else { return }
+                // Otherwise the disc list keeps the keyboard, or a new
+                // window puts the cursor in the first name.
+                guard let self, let window = self.window else { return }
+                let focused = window.firstResponder
+                guard focused === window || focused is NSTableView && !self.listWasClicked.wrappedValue else { return }
                 window.makeFirstResponder(self)
             }
         }
 
         func stop() {
-            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitors.forEach(NSEvent.removeMonitor)
             if let closing { NotificationCenter.default.removeObserver(closing) }
-            monitor = nil
+            monitors = []
             closing = nil
+        }
+
+        /// The picture, the rows and the buttons don't take the keyboard
+        /// when clicked. It would stay with the disc list, or with a field.
+        private func clicked(_ event: NSEvent) {
+            guard let window, event.window === window, window.attachedSheet == nil else { return }
+            let target = window.contentView?.superview?.hitTest(event.locationInWindow)
+            if bounds.contains(convert(event.locationInWindow, from: nil)) {
+                listWasClicked.wrappedValue = false
+                if !(target is NSText || target is NSTextField) { window.makeFirstResponder(self) }
+            } else if let target, sequence(first: target, next: \.superview).contains(where: { $0 is NSTableView }) {
+                listWasClicked.wrappedValue = true
+            }
         }
 
         /// Whether the event was one of the tab's keys, and used.
@@ -116,7 +142,8 @@ struct ChapterKeyListener: NSViewRepresentable {
             let focused = window.firstResponder
             if focused is NSText { return false }
             // The view around the tab can hold the focus; only something else, a list or a button, wants its keys.
-            if key.belongsToFocusedControl, let view = focused as? NSView, !isDescendant(of: view) { return false }
+            if key.belongsToFocusedControl, let view = focused as? NSView, !isDescendant(of: view),
+               listWasClicked.wrappedValue || !(view is NSTableView) { return false }
             onKey(key)
             return true
         }
@@ -124,6 +151,7 @@ struct ChapterKeyListener: NSViewRepresentable {
 
     func makeNSView(context: Context) -> Listener { Listener() }
     func updateNSView(_ view: Listener, context: Context) {
+        view.listWasClicked = $listWasClicked
         view.onKey = onKey
         view.onClose = onClose
     }
