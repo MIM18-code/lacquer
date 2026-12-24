@@ -67,9 +67,13 @@ final class StudioModel: ObservableObject {
 
     struct Notice: Equatable {
         var text: String
-        var canUndo = false
+        /// The undo steps, made together, that take back what it tells of.
+        var steps: UUID?
         /// Something was refused, rather than done.
         var isProblem = false
+
+        /// Undo takes back the newest change, so only offer it while that's this one.
+        func canUndo(_ stack: [EncodeCoordinator.UndoStep]) -> Bool { steps != nil && stack.last?.group == steps }
     }
 
     private(set) var inputs: MenuInputs?
@@ -100,6 +104,8 @@ final class StudioModel: ObservableObject {
             inputs = new
             replan()
             findMissing()
+            // The music, its volume and the loop aren't in the picture, so it won't be drawn again.
+            if wanted == shown?.key { motion.pageChanged(to: motionRequest) }
         }
         drawNext()
     }
@@ -291,6 +297,7 @@ final class StudioModel: ObservableObject {
                               move: MenuDrag.Move(offset: offset, rect: rect, guides: []))
             selection = group
             typing = nil
+            focusPreview()
         }
         guard var current = drag else { return }
         let other = currentPage?.bounds(of: group == .title ? .buttons : .title)
@@ -323,6 +330,16 @@ final class StudioModel: ObservableObject {
         drawNext()
     }
 
+    /// The disc has started, or can be changed again. Its handles come and
+    /// go with that, so a drag under way never hears the mouse come up, and
+    /// one let go too late wasn't stored. Shows what the disc has.
+    func editabilityChanged(_ stored: MenuInputs, ffmpeg: URL) {
+        drag = nil
+        ignoresDrag = false
+        typing = nil
+        update(stored, ffmpeg: ffmpeg)
+    }
+
     /// The placement after moving a group a few pixels with the keyboard.
     func nudged(_ group: MenuGroup, dx: CGFloat, dy: CGFloat) -> MenuPlacement? {
         guard var template = inputs?.template, pageIndex == 0, let rect = currentPage?.bounds(of: group) else { return nil }
@@ -342,7 +359,9 @@ final class StudioModel: ObservableObject {
 
     // MARK: Moving picture
 
-    var filmTracks: AudioSource = .silence
+    var filmTracks: AudioSource = .silence {
+        didSet { if filmTracks != oldValue { motion.pageChanged(to: motionRequest) } }
+    }
 
     var motionRequest: MotionPreview.Request? {
         guard let inputs, let ffmpeg, let shown else { return nil }
@@ -362,8 +381,8 @@ final class StudioModel: ObservableObject {
 
     // MARK: Notices
 
-    func say(_ text: String, canUndo: Bool = false, isProblem: Bool = false) {
-        let new = Notice(text: text, canUndo: canUndo, isProblem: isProblem)
+    func say(_ text: String, undoing steps: UUID? = nil, isProblem: Bool = false) {
+        let new = Notice(text: text, steps: steps, isProblem: isProblem)
         notice = new
         if let window = NSApp?.mainWindow {
             NSAccessibility.post(element: window, notification: .announcementRequested,

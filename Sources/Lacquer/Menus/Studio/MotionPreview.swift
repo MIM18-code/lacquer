@@ -59,8 +59,8 @@ final class MotionPreview: ObservableObject {
 
     @Published private(set) var state: State = .idle
     private var task: Task<Void, Never>?
-    /// What's being built or played.
-    private var current: String?
+    /// The key of what's being built or played. Working it out takes a moment.
+    private var current: Task<String, Never>?
     /// Movies already made, newest last.
     private var made: [(key: String, movie: URL)] = []
     private let kept = 4
@@ -89,10 +89,11 @@ final class MotionPreview: ObservableObject {
         stop()
         state = .building
         let build = self.build
+        let current = Task { await Self.key(for: request) }
+        self.current = current
         task = Task { [weak self] in
-            let key = await Self.key(for: request)
+            let key = await current.value
             guard let self, !Task.isCancelled else { return }
-            self.current = key
             if let hit = self.made.first(where: { $0.key == key }) {
                 self.state = .playing(hit.movie)
                 return
@@ -124,10 +125,11 @@ final class MotionPreview: ObservableObject {
     func pageChanged(to request: Request?) {
         guard let request else { return stop() }
         if case .failed = state { state = .idle }
-        guard isActive else { return }
+        guard isActive, let current else { return }
         Task { [weak self] in
-            let key = await Self.key(for: request)
-            guard let self, self.isActive, let current = self.current, current != key else { return }
+            let key = await Self.key(for: request), playing = await current.value
+            // Something else may have been started by now, from a newer page.
+            guard let self, self.current == current, key != playing else { return }
             self.stop()
         }
     }

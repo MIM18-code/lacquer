@@ -27,7 +27,14 @@ struct ChaptersTimeline: View {
         var pointsPerSecond: Double { track / span }
 
         func x(_ time: Double) -> Double { Self.inset + (time - start) * pointsPerSecond }
-        func time(_ x: Double) -> Double { min(max(0, start + (x - Self.inset) / pointsPerSecond), duration) }
+        /// Always one that shows, so a drag past the edge stops there.
+        func time(_ x: Double) -> Double { min(max(start, start + (x - Self.inset) / pointsPerSecond), start + span) }
+        /// Counts the room for the flags, and a frame: moving the playhead
+        /// lands on the start of one, which can be just off the edge.
+        func shows(_ time: Double) -> Bool {
+            let slack = max(Self.inset / pointsPerSecond, 0.05)
+            return time >= start - slack && time <= start + span + slack
+        }
 
         mutating func scroll(to newStart: Double) { start = min(max(0, newStart), duration - span) }
 
@@ -40,8 +47,7 @@ struct ChaptersTimeline: View {
 
         /// Turns the page when the playhead leaves it.
         mutating func reveal(_ time: Double) {
-            guard zoom > 1 else { return }
-            if time < start { scroll(to: time - span * 0.1) } else if time > start + span { scroll(to: time - span * 0.1) }
+            if zoom > 1, !shows(time) { scroll(to: time - span * 0.1) }
         }
 
         /// Seconds between ruler labels, so they don't touch.
@@ -209,7 +215,7 @@ struct ChaptersTimeline: View {
                     RoundedRectangle(cornerRadius: 1.5).fill(Color.primary).frame(width: 7, height: 6)
                 }
                 .offset(x: scale.x(clock.time) - 0.75, y: 12)
-                .opacity(clock.time < scale.start - 0.001 || clock.time > scale.start + scale.span + 0.001 ? 0 : 1)
+                .opacity(scale.shows(clock.time) ? 1 : 0)
                 .allowsHitTesting(false)
                 .accessibilityElement()
                 .accessibilityLabel("Playhead")
@@ -242,11 +248,7 @@ struct ChaptersTimeline: View {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
                 let grip = grip ?? model.timeline.mark(at: value.startLocation, in: list).map(Grip.mark) ?? .playhead
-                if self.grip == nil {
-                    self.grip = grip
-                    // Ends typing in a name, so the keys work again.
-                    NSApp.keyWindow?.makeFirstResponder(nil)
-                }
+                self.grip = grip
                 switch grip {
                 case .playhead: model.player.scrub(to: model.timeline.time(value.location.x))
                 case .mark(let i) where i > 0 && isEditable && abs(value.translation.width) >= 2:

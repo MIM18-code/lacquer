@@ -211,6 +211,8 @@ final class ChaptersEditorTests: XCTestCase {
 
     // MARK: Timeline
 
+    private func spin(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+
     func testZoomKeepsItsPlaceAndStaysInTheFilm() {
         var scale = ChaptersTimeline.Scale(duration: 6000)
         scale.width = 918
@@ -229,6 +231,43 @@ final class ChaptersEditorTests: XCTestCase {
         XCTAssertEqual(scale.start, 0)
     }
 
+    /// The right edge has room for a flag, past the last moment shown.
+    func testPressingAtTheEdgeOfAZoomedTimelineStaysOnThePage() throws {
+        let (_, model) = try coordinator(duration: 7200, rate: film)
+        model.timeline.width = 1000
+        model.timeline.zoom(to: 16, around: 0)
+        model.timeline.scroll(to: 450)
+        for x in [996.0, 996, 1000, 1400, 1400, 1400] {
+            model.player.scrub(to: model.timeline.time(x))
+            XCTAssertEqual(model.timeline.start, 450, "x \(x)")
+            XCTAssertEqual(model.player.clock.time, 900, accuracy: 1 / film)
+        }
+        for x in [4.0, 0, -300, -300] { model.player.scrub(to: model.timeline.time(x)) }
+        XCTAssertEqual(model.timeline.start, 450)
+        XCTAssertEqual(model.player.clock.time, 450, accuracy: 1 / film)
+    }
+
+    func testTheTimelineFollowsTheFilmUntilItIsScrolledAway() throws {
+        let (_, model) = try coordinator()
+        model.timeline.width = 1000
+        model.timeline.zoom(to: 10, around: 0)
+        model.player.seek(to: 59.5)
+        model.player.play(1)
+        spin(1.5)
+        XCTAssertGreaterThan(model.timeline.start, 50, "The page turns as the film plays past it")
+        model.timeline.scroll(to: 400)
+        spin(0.4)
+        XCTAssertTrue(model.player.isPlaying)
+        XCTAssertEqual(model.timeline.start, 400, "Looking at a later scene while it plays")
+        // Going somewhere shows it again, playing or not.
+        model.go(to: 1)
+        XCTAssertTrue((model.timeline.start...(model.timeline.start + 60)).contains(300))
+        model.player.pause()
+        model.timeline.scroll(to: 0)
+        model.player.step(1)
+        XCTAssertTrue((model.timeline.start...(model.timeline.start + 60)).contains(300))
+    }
+
     func testGrabbingAMark() {
         var scale = ChaptersTimeline.Scale(duration: 6000)
         scale.width = 918
@@ -243,50 +282,8 @@ final class ChaptersEditorTests: XCTestCase {
 
     // MARK: Keys and clicks, in a real window
 
-    /// AppKit moves titled windows onto the screen; tests shouldn't flash there.
-    private final class OffscreenWindow: NSWindow {
-        override func constrainFrameRect(_ frame: NSRect, to screen: NSScreen?) -> NSRect { frame }
-    }
-
-    private func spin(_ seconds: Double = 0.3) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
-
-    /// SwiftUI takes its time in a window that isn't on screen.
-    private func waitUntil(_ condition: () -> Bool) {
-        for _ in 0..<40 where !condition() { spin(0.1) }
-    }
-
-    private func window(_ c: EncodeCoordinator, _ model: ChaptersModel) -> NSWindow {
-        _ = NSApplication.shared
-        let window = OffscreenWindow(contentRect: NSRect(x: -9000, y: -9000, width: 1000, height: 700), styleMask: [.titled, .closable],
-                              backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: ChaptersWorkspace(model: model).environmentObject(c))
-        window.setFrameOrigin(NSPoint(x: -9000, y: -9000))
-        window.orderFrontRegardless()
-        window.setFrameOrigin(NSPoint(x: -9000, y: -9000))
-        spin(0.6)
-        return window
-    }
-
-    private func press(_ characters: String, code: UInt16 = 0, _ modifiers: NSEvent.ModifierFlags = [], in window: NSWindow) {
-        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: window.windowNumber,
-                                     context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
-        NSApp.sendEvent(event)
-        spin(0.15)
-    }
-
-    /// Types into the field being edited. An app in the background gets no
-    /// text input from key events, so this goes to the field directly.
-    private func type(_ text: String, in window: NSWindow) throws {
-        waitUntil { window.firstResponder is NSTextView }
-        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
-        editor.insertText(text, replacementRange: editor.selectedRange())
-        spin(0.15)
-    }
-
-    private func pressReturn(in window: NSWindow) throws {
-        try XCTUnwrap(window.firstResponder as? NSTextView).doCommand(by: #selector(NSResponder.insertNewline(_:)))
-        spin()
+    private func window(_ c: EncodeCoordinator, _ model: ChaptersModel) -> OffscreenWindow {
+        OffscreenWindow(ChaptersWorkspace(model: model).environmentObject(c))
     }
 
     func testKeysWorkAndStayOutOfNames() throws {
@@ -297,62 +294,45 @@ final class ChaptersEditorTests: XCTestCase {
                                 tsMuxeR: URL(fileURLWithPath: "/usr/bin/true"))
         let window = window(c, model)
         defer { window.close() }
-        press("\u{F703}", code: 124, .shift, in: window)
+        window.press("\u{F703}", code: 124, .shift)
         XCTAssertEqual(model.player.clock.time, 1)
-        press("\u{F703}", code: 124, in: window)
+        window.press("\u{F703}", code: 124)
         XCTAssertEqual(model.timecode.frame(at: model.player.clock.time), 25)
-        press("m", code: 46, in: window)
+        window.press("m", code: 46)
         XCTAssertEqual(model.list.count, 3)
-        press(" ", code: 49, in: window)
+        window.press(" ", code: 49)
         XCTAssertTrue(model.player.isPlaying)
-        press("k", code: 40, in: window)
+        window.press("k", code: 40)
         XCTAssertFalse(model.player.isPlaying)
 
         // Return names the current chapter, and Return again goes to the next one.
-        press("\u{F700}", code: 126, in: window)
-        press("\u{F700}", code: 126, in: window)
-        press("\r", code: 36, in: window)
-        spin()
+        window.press("\u{F700}", code: 126)
+        window.press("\u{F700}", code: 126)
+        window.press("\r", code: 36)
+        window.spin()
         XCTAssertTrue(window.firstResponder is NSText, "\(String(describing: window.firstResponder))")
         let count = model.list.count, playing = model.player.isPlaying
-        for letter in ["m", "j", " ", "k"] { press(letter, in: window) }
+        for letter in ["m", "j", " ", "k"] { window.press(letter) }
         XCTAssertEqual(model.list.count, count)
         XCTAssertEqual(model.player.isPlaying, playing)
-        try type("Opening", in: window)
+        try window.type("Opening")
         XCTAssertEqual(model.list[0].name, "Opening")
-        try pressReturn(in: window)
-        waitUntil { window.firstResponder is NSTextView && model.current == 1 }
-        try type("Harbor", in: window)
+        try window.pressReturnInField()
+        window.waitUntil { window.firstResponder is NSTextView && model.current == 1 }
+        try window.type("Harbor")
         XCTAssertEqual(model.list[1].name, "Harbor")
         XCTAssertEqual(model.current, 1, "Naming a chapter shows it")
-        try pressReturn(in: window)
-        waitUntil { window.firstResponder is NSTextView && model.current == 2 }
-        try pressReturn(in: window)
+        try window.pressReturnInField()
+        window.waitUntil { window.firstResponder is NSTextView && model.current == 2 }
+        try window.pressReturnInField()
         // After the last name the keys are the player's again.
-        waitUntil { !(window.firstResponder is NSText) }
+        window.waitUntil { !(window.firstResponder is NSText) }
         XCTAssertFalse(window.firstResponder is NSText)
-        press(" ", code: 49, in: window)
+        window.press(" ", code: 49)
         XCTAssertTrue(model.player.isPlaying)
         window.close()
-        spin()
+        window.spin()
         XCTAssertFalse(model.player.isPlaying, "Closing the window stops the film")
-    }
-
-    /// A click, in points from the top left of the tab. Controls wait inside
-    /// mouseDown for the button to come up, so that is queued first.
-    private func click(_ x: Double, _ y: Double, in window: NSWindow) {
-        func event(_ type: NSEvent.EventType) -> NSEvent {
-            NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: window.contentView!.bounds.height - y), modifierFlags: [],
-                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
-                               eventNumber: 0, clickCount: 1, pressure: 1)!
-        }
-        NSApp.postEvent(event(.leftMouseUp), atStart: false)
-        NSApp.sendEvent(event(.leftMouseDown))
-        // Wait for the mouse-up: one left behind would end the next click early.
-        while let event = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.05), inMode: .default, dequeue: true) {
-            NSApp.sendEvent(event)
-        }
-        spin()
     }
 
     func testClickingAButtonAndAName() throws {
@@ -361,16 +341,95 @@ final class ChaptersEditorTests: XCTestCase {
         let (c, model) = try coordinator()
         let window = window(c, model)
         defer { window.close() }
-        click(85, 586, in: window)
-        waitUntil { model.player.isPlaying }
+        window.click(85, 586)
+        window.waitUntil { model.player.isPlaying }
         XCTAssertTrue(model.player.isPlaying)
         // The second row's picture, then its name.
-        click(710, 142, in: window)
-        waitUntil { model.current == 1 }
+        window.click(710, 142)
+        window.waitUntil { model.current == 1 }
         XCTAssertEqual(model.current, 1)
-        click(790, 142, in: window)
-        try type("Storm", in: window)
+        window.click(790, 142)
+        try window.type("Storm")
         XCTAssertEqual(model.list[1].name, "Storm")
+    }
+
+    private func showsStills() {
+        FrameStore.offline = { film, seconds, box in SnapshotFilm.still(film: film, seconds: seconds, box: box) }
+        addTeardownBlock { FrameStore.offline = nil }
+    }
+
+    func testAClickAnywhereInTheTabEndsTypingATime() throws {
+        showsStills()
+        let (c, model) = try coordinator()
+        let window = window(c, model)
+        defer { window.close() }
+        let clock = try XCTUnwrap(window.all(NSTextField.self).last?.frame)
+        let row = try XCTUnwrap(window.all(NSTextField.self).first { $0.view.stringValue == "00:05:00:00" }?.frame)
+        for (what, x, y) in [("picture", 300.0, 300.0), ("back one frame", clock.minX - 105, clock.midY), ("row", row.maxX + 60, row.midY)] {
+            model.player.pause()
+            window.click(clock)
+            window.waitUntil { window.firstResponder is NSText }
+            XCTAssertTrue(window.firstResponder is NSText, what)
+            window.click(x, y)
+            model.player.pause()
+            model.player.seek(to: 100)
+            window.press("m", code: 46)
+            XCTAssertEqual(model.list.map(\.time), [0, 100, 300], what)
+            window.pressDelete()
+            XCTAssertEqual(model.list.map(\.time), [0, 300], what)
+        }
+    }
+
+    func testLeavingTheTimeAloneLeavesTheFilmPlaying() throws {
+        showsStills()
+        let (c, model) = try coordinator()
+        let window = window(c, model)
+        defer { window.close() }
+        model.player.play(1)
+        let clock = try XCTUnwrap(window.all(NSTextField.self).last?.frame)
+        window.click(clock)
+        window.waitUntil { window.firstResponder is NSText }
+        window.spin(1.5)
+        let before = model.player.clock.time
+        XCTAssertGreaterThan(before, 1)
+        try window.pressReturnInField()
+        XCTAssertGreaterThanOrEqual(model.player.clock.time, before)
+        // A time that is typed still counts.
+        window.click(clock)
+        window.waitUntil { window.firstResponder is NSText }
+        (window.firstResponder as? NSText)?.selectAll(nil)
+        try window.type("5:00")
+        try window.pressReturnInField()
+        XCTAssertEqual(model.player.clock.time, 300, accuracy: 2)
+    }
+
+    func testAMessageLeavesTheListAsWideAsItWas() throws {
+        showsStills()
+        let (c, model) = try coordinator()
+        let window = window(c, model)
+        defer { window.close() }
+        let name = try XCTUnwrap(window.all(NSTextField.self).first?.frame)
+        model.add()
+        XCTAssertNotNil(model.notice, "The film's start has a chapter already")
+        window.spin(1)
+        XCTAssertEqual(window.all(NSTextField.self).first?.frame, name)
+    }
+
+    func testTheTabSaysWhenTheFilmIsGone() throws {
+        let (c, model) = try coordinator()
+        let window = window(c, model)
+        defer { window.close() }
+        window.waitUntil { model.player.source == .missing }
+        XCTAssertEqual(model.player.source, .missing)
+        window.spin()
+        let content = try XCTUnwrap(window.contentView)
+        let rep = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+        content.cacheDisplay(in: content.bounds, to: rep)
+        let scale = Double(rep.pixelsWide) / content.bounds.width
+        // White letters near the bottom of the black picture.
+        let white = stride(from: 150.0, to: 470, by: 0.5).flatMap { x in stride(from: 500.0, to: 565, by: 0.5).map { (x, $0) } }
+            .filter { rep.colorAt(x: Int($0.0 * scale), y: Int($0.1 * scale))?.brightnessComponent ?? 0 > 0.8 }.count
+        XCTAssertGreaterThan(white, 100)
     }
 
     // MARK: Player, on real film
@@ -430,6 +489,22 @@ final class ChaptersEditorTests: XCTestCase {
             XCTAssertNil(av.currentItem)
             XCTAssertEqual(av.rate, 0)
         }
+    }
+
+    func testPlayingBackwardsStopsAtTheStart() async throws {
+        let player = try await open("a.mp4", ["-c:v", "libx264", "-preset", "ultrafast", "-g", "24", "-pix_fmt", "yuv420p"], rate: "24")
+        XCTAssertEqual(player.source, .video)
+        // From inside the film, faster than it plays, and from the start itself.
+        for (from, rate) in [(1.5, -1), (3, -4), (0, -1)] as [(Double, Float)] {
+            player.seek(to: from)
+            try await settle(player)
+            player.play(rate)
+            for _ in 0..<60 where player.isPlaying { try await Task.sleep(nanoseconds: 100_000_000) }
+            try await settle(player)
+            XCTAssertFalse(player.isPlaying)
+            XCTAssertEqual(player.clock.time, 0, "from \(from) at \(rate)")
+        }
+        player.close()
     }
 
     func testAFilmMacOSCantPlayShowsStills() async throws {

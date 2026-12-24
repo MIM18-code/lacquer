@@ -206,7 +206,7 @@ final class EncodeCoordinator: ObservableObject {
                 for extra in entry.extras ?? [] {
                     let extraURL = URL(fileURLWithPath: extra.path)
                     if let info = try? await MediaProbe(ffprobe: tools.ffprobe).probe(extraURL) {
-                        job.extras.append(DiscExtra(url: extraURL, mediaInfo: info, name: extra.name, frame: extra.frame))
+                        job.extras.append(extra.restored(with: info))
                     }
                 }
             }
@@ -865,7 +865,7 @@ final class EncodeCoordinator: ObservableObject {
                         lostExtras.append("\(extraURL.lastPathComponent) (on \(url.lastPathComponent))")
                         continue
                     }
-                    job.extras.append(DiscExtra(url: extraURL, mediaInfo: info, name: extra.name, frame: extra.frame))
+                    job.extras.append(extra.restored(with: info))
                 }
                 restored.append(job)
             } catch {

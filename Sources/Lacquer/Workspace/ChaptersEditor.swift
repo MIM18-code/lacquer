@@ -3,12 +3,13 @@ import SwiftUI
 /// The workspace's Chapters tab: the film, its chapters, and a timeline.
 struct ChaptersEditor: View {
     let jobID: UUID
+    @Binding var listWasClicked: Bool
     @EnvironmentObject private var coordinator: EncodeCoordinator
 
     var body: some View {
         if let job = coordinator.jobs.first(where: { $0.id == jobID }) {
             // A new disc gets a new player; the old one stops with its view.
-            ChaptersWorkspace(model: ChaptersModel(job: job, coordinator: coordinator)).id(jobID)
+            ChaptersWorkspace(model: ChaptersModel(job: job, coordinator: coordinator), listWasClicked: $listWasClicked).id(jobID)
         }
     }
 }
@@ -16,6 +17,7 @@ struct ChaptersEditor: View {
 struct ChaptersWorkspace: View {
     @EnvironmentObject private var coordinator: EncodeCoordinator
     @StateObject private var model: ChaptersModel
+    @Binding private var listWasClicked: Bool
     @FocusState private var naming: Int?
     @State private var isFilling = false
     @State private var isShowingKeys = false
@@ -27,8 +29,9 @@ struct ChaptersWorkspace: View {
         var text: String
     }
 
-    init(model: @autoclosure @escaping () -> ChaptersModel) {
+    init(model: @autoclosure @escaping () -> ChaptersModel, listWasClicked: Binding<Bool> = .constant(false)) {
         _model = StateObject(wrappedValue: model())
+        _listWasClicked = listWasClicked
     }
 
     var body: some View {
@@ -50,11 +53,12 @@ struct ChaptersWorkspace: View {
                             ChaptersList(model: model, list: list, isEditable: isEditable, naming: $naming)
                         }
                     }
-                    .frame(width: min(440, max(324, geo.size.width * 0.38)))
                     .frame(maxHeight: .infinity)
                     // Makes the list shorter; laid over it, the message can
                     // hide the very chapter it's about.
                     .safeAreaInset(edge: .bottom, spacing: 0) { notice }
+                    // Last, or the message makes the column wider.
+                    .frame(width: min(440, max(324, geo.size.width * 0.38)))
                 }
                 Divider()
                 ChaptersTimeline(model: model, list: list, isEditable: isEditable)
@@ -64,7 +68,7 @@ struct ChaptersWorkspace: View {
             }
         }
         .background(Color(nsColor: .textBackgroundColor))
-        .background(ChapterKeyListener(onKey: press, onClose: model.player.close))
+        .background(ChapterKeyListener(listWasClicked: $listWasClicked, onKey: press, onClose: model.player.close))
         .overlay {
             if isDropTargeted { DropHint(text: "Import a chapter list, or add films as new discs") }
         }
@@ -146,32 +150,13 @@ struct ChaptersWorkspace: View {
 
     private var viewer: some View {
         FilmPicture(player: model.player)
-            .overlay(alignment: .bottom) {
-                if let text = playerNote {
-                    Text(text)
-                        .font(.caption)
-                        .foregroundStyle(.white)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(RoundedRectangle(cornerRadius: 5).fill(.black.opacity(0.7)))
-                        .padding(10)
-                }
-            }
+            .overlay(alignment: .bottom) { PlayerNote(player: model.player) }
             .contentShape(Rectangle())
             .onTapGesture {
                 naming = nil
                 model.player.togglePlay()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var playerNote: String? {
-        switch model.player.source {
-        case .stills: return "macOS can't play this format, so you see still pictures and hear no sound."
-        case .missing: return "The film isn't where it was. Is its drive connected?"
-        case .opening, .video: return nil
-        }
     }
 
     private func transport(_ isEditable: Bool) -> some View {
@@ -267,6 +252,32 @@ struct ChaptersWorkspace: View {
             case .success(let text): importing = ImportText(text: text)
             case .failure(let error): model.say("\(url.lastPathComponent): \(error.localizedDescription)", isProblem: true)
             }
+        }
+    }
+}
+
+/// Why the film doesn't play, when it can't.
+private struct PlayerNote: View {
+    @ObservedObject var player: FilmPlayer
+
+    var body: some View {
+        if let text {
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 5).fill(.black.opacity(0.7)))
+                .padding(10)
+        }
+    }
+
+    private var text: String? {
+        switch player.source {
+        case .stills: return "macOS can't play this format, so you see still pictures and hear no sound."
+        case .missing: return "The film isn't where it was. Is its drive connected?"
+        case .opening, .video: return nil
         }
     }
 }

@@ -300,6 +300,45 @@ final class MenuStudioTests: XCTestCase {
         XCTAssertNil(model.drag)
     }
 
+    func testADragTakesTheKeyboardSoTheArrowsMoveWhatWasDragged() {
+        let model = StudioModel { key, _ in await self.drawn(key) }
+        model.update(inputs(), ffmpeg: URL(fileURLWithPath: "/nonexistent"))
+        let before = model.focusRequests
+        for x in 1...3 { model.drag(.title, by: CGSize(width: CGFloat(x) * 10, height: 0), snap: 0) }
+        XCTAssertEqual(model.selection, .title)
+        XCTAssertEqual(model.focusRequests, before + 1)
+        _ = model.endDrag()
+        model.drag(.buttons, by: CGSize(width: -10, height: 0), snap: 0)
+        XCTAssertEqual(model.focusRequests, before + 2)
+    }
+
+    /// A disc that starts loses its handles, so the mouse-up is never heard.
+    func testADragCutShortByTheDiscStartingIsForgotten() throws {
+        let model = StudioModel { key, _ in await self.drawn(key) }
+        let ffmpeg = URL(fileURLWithPath: "/nonexistent")
+        model.update(inputs(), ffmpeg: ffmpeg)
+        let home = try XCTUnwrap(model.bounds(of: .title))
+        func drag() { model.drag(.title, by: CGSize(width: 80, height: 0), snap: 0) }
+        drag()
+        model.typing = .title
+        model.editabilityChanged(inputs(), ffmpeg: ffmpeg)
+        XCTAssertNil(model.drag)
+        XCTAssertNil(model.typing)
+        XCTAssertEqual(model.bounds(of: .title), home)
+        // Let go a moment too late: the disc didn't take the new place.
+        drag()
+        XCTAssertNotNil(model.endDrag())
+        XCTAssertNotEqual(model.bounds(of: .title), home)
+        model.editabilityChanged(inputs(), ffmpeg: ffmpeg)
+        XCTAssertEqual(model.bounds(of: .title), home)
+        // Esc waits for the mouse-up too.
+        drag()
+        model.cancelDrag()
+        model.editabilityChanged(inputs(), ffmpeg: ffmpeg)
+        drag()
+        XCTAssertNotNil(model.drag, "the next drag works")
+    }
+
     // MARK: Moving preview
 
     private func page(button: CGFloat = 0, start: Double = 10, overlay: Double = 0.5) -> MenuPage {
@@ -350,6 +389,60 @@ final class MenuStudioTests: XCTestCase {
         try await wait("plays the longer loop") { isPlaying() }
         count = await builds.notes.count
         XCTAssertEqual(count, 2)
+    }
+
+    func testChangingTheSoundStopsAPreviewThatPlaysTheOldOne() async throws {
+        let motion = MotionPreview { _, output in try Data("movie".utf8).write(to: output) }
+        let model = StudioModel(motion: motion) { key, _ in await self.drawn(key) }
+        let ffmpeg = URL(fileURLWithPath: "/nonexistent")
+        let theme = MenuMusic.file(path: "/theme.wav", start: 0)
+        let changes: [(String, (inout MenuTemplate) -> Void)] = [
+            ("no music", { $0.music = .none }), ("volume", { $0.music = theme; $0.musicVolume = 0.2 }),
+            ("loop", { $0.music = theme; $0.loopSeconds = 9 })
+        ]
+        for (what, change) in changes {
+            model.update(inputs { $0.music = theme }, ffmpeg: ffmpeg)
+            try await wait("drawn") { model.motionRequest != nil }
+            model.togglePlayback()
+            try await wait("plays") { if case .playing = motion.state { return true } else { return false } }
+            // The same music again leaves it alone.
+            model.update(inputs { $0.music = theme }, ffmpeg: ffmpeg)
+            try await Task.sleep(nanoseconds: 100_000_000)
+            XCTAssertTrue(motion.isActive)
+            model.update(inputs(change), ffmpeg: ffmpeg)
+            try await wait(what) { motion.state == .idle }
+        }
+        // So does another soundtrack, when the menu plays the film's own.
+        model.filmTracks = .stream(1)
+        model.update(inputs { $0.background = .filmClip(start: 10); $0.music = .background }, ffmpeg: ffmpeg)
+        try await wait("drawn") { model.shown?.key.inputs.template.background == .filmClip(start: 10) }
+        model.togglePlayback()
+        try await wait("plays") { if case .playing = motion.state { return true } else { return false } }
+        model.filmTracks = .stream(2)
+        try await wait("soundtrack") { motion.state == .idle }
+    }
+
+    /// Comparing pages takes a moment, and a lot can happen in it.
+    func testAPreviewIsCheckedAgainstTheNewestPage() async throws {
+        let motion = MotionPreview { _, output in try Data("movie".utf8).write(to: output) }
+        func request(_ v: Double, size: Int) -> MotionPreview.Request {
+            let page = MenuPage(background: solid(v, width: 16 * size, height: 9 * size), buttons: [])
+            return MotionPreview.Request(page: page, loopSeconds: 20, sound: nil, ffmpeg: URL(fileURLWithPath: "/nonexistent"))
+        }
+        func isPlaying() -> Bool { if case .playing = motion.state { return true } else { return false } }
+        // Edited while the first page is still being looked at.
+        motion.play(request(0.1, size: 400))
+        motion.pageChanged(to: request(0.2, size: 1))
+        try await wait("the old page's movie goes") { motion.state == .idle }
+        // Edited, stopped, and played again as it is now.
+        motion.play(request(0.3, size: 1))
+        try await wait("plays") { isPlaying() }
+        motion.pageChanged(to: request(0.4, size: 400))
+        motion.stop()
+        motion.play(request(0.5, size: 1))
+        try await wait("plays again") { isPlaying() }
+        try await Task.sleep(nanoseconds: 600_000_000)
+        XCTAssertTrue(isPlaying())
     }
 
     func testABuildThatFailsSaysSoAndACancelledOneStaysQuiet() async throws {
@@ -492,6 +585,26 @@ final class MenuStudioTests: XCTestCase {
         c.undo()
         XCTAssertNil(c.jobs[1].menu)
         XCTAssertNotNil(c.jobs[2].menu)
+    }
+
+    /// Undo takes back the newest change, whatever that is.
+    func testTheNoticeOffersUndoOnlyWhileThatTakesBackTheDesign() throws {
+        let c = coordinator(["One", "Two"])
+        c.setMenu(MenuTemplate(), for: c.jobs[0].id)
+        let edits = MenuEdits(coordinator: c, jobID: c.jobs[0].id)
+        edits.change("Change Style") { $0.style = .poster }
+        let spread = edits.useOnEveryDisc()
+        let model = StudioModel()
+        model.say(spread.message, undoing: c.undoStack.last?.group)
+        let notice = try XCTUnwrap(model.notice)
+        XCTAssertTrue(notice.canUndo(c.undoStack))
+        edits.change("Change Accent Color") { $0.look.accent = 1 }
+        XCTAssertFalse(notice.canUndo(c.undoStack))
+        c.undo()
+        XCTAssertTrue(notice.canUndo(c.undoStack))
+        c.undo()
+        XCTAssertFalse(notice.canUndo(c.undoStack))
+        XCTAssertFalse(StudioModel.Notice(text: "Saved as Blue.").canUndo(c.undoStack))
     }
 
     func testSpreadMessagesCountDiscs() {
