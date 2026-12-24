@@ -62,9 +62,24 @@ enum SubtitlePrep {
             } else if n + 1 < starts.count, let last = body.last, Int(last.trimmingCharacters(in: .whitespaces)) != nil {
                 body.removeLast()  // the next cue's number
             }
+            body = body.map { plain($0, isWebVTT: isWebVTT) }
             body.removeAll(where: isBlank)
             return body.isEmpty || end <= start ? nil : Cue(start: start, end: end, text: body)
         }
+    }
+
+    /// A line without the marks tsMuxeR would put on screen as they're
+    /// written: SubRip's {\an8}, and WebVTT's voices, classes and entities.
+    /// It draws <i>, <b> and <u> itself.
+    private static func plain(_ line: String, isWebVTT: Bool) -> String {
+        func cut(_ s: String, _ pattern: String, to with: String = "") -> String {
+            s.replacingOccurrences(of: pattern, with: with, options: .regularExpression)
+        }
+        let line = cut(line, #"\{\\[^}]*\}"#)
+        guard isWebVTT else { return line }
+        let tagged = cut(cut(line, #"<([biu])[.\s][^>]*>"#, to: "<$1>"), #"<(?!/?[biu]>)[^>]*>"#)
+        return [("&lt;", "<"), ("&gt;", ">"), ("&nbsp;", " "), ("&lrm;", ""), ("&rlm;", ""), ("&amp;", "&")]
+            .reduce(tagged) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
     }
 
     static func srt(_ cues: [Cue]) -> String {
