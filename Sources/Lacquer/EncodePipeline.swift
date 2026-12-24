@@ -63,6 +63,8 @@ struct PlanWarning: Equatable, Sendable {
     }
     var level: Level
     var text: String
+    /// The same in a few words, for the disc list.
+    var short = ""
 }
 
 /// The numbers and warnings for an encode, computed without running
@@ -99,17 +101,17 @@ struct EncodePlan: Equatable, Sendable {
         // Chapter marks on frame starts, where the video encode puts IDR
         // frames, so a chapter (from Next or a menu) starts exactly on it
         // instead of at the GOP before.
-        let chapters = (req.chapters.map { DiscChapter.normalized($0, duration: info.duration) }
-                        ?? settings.chapters.chapterTimes(duration: info.duration).map { DiscChapter(time: $0) })
+        let chapters = (req.chapters.map { DiscChapter.normalized($0, duration: info.pictureDuration) }
+                        ?? settings.chapters.chapterTimes(duration: info.pictureDuration).map { DiscChapter(time: $0) })
             .map { chapter -> DiscChapter in
                 var c = chapter
                 c.time = req.standard.frameStart(nearest: c.time)
                 return c
             }
-            // Nothing plays after a mark in the last half second, and the
-            // picture can end a little before the sound: tsMuxeR leaves out
-            // a mark past it, and the menu's button for it has nowhere to go.
-            .filter { $0.time == 0 || $0.time < info.duration - 0.5 }
+            // Nothing plays after a mark in the last half second. tsMuxeR
+            // leaves out a mark past the picture, and then the menu's button
+            // for it has nowhere to go.
+            .filter { $0.time == 0 || $0.time < info.pictureDuration - 0.5 }
             .reduce(into: [DiscChapter]()) { if $0.last?.time != $1.time { $0.append($1) } }
 
         // The film and its extras share the disc at one bitrate, after the
@@ -171,11 +173,11 @@ struct EncodePlan: Equatable, Sendable {
             warnings.append(PlanWarning(level: .blocking, text:
                 (extras.isEmpty ? "\(formatDuration(info.duration)) is"
                                 : "The film and its extras run \(formatDuration(totalDuration)), which is")
-                + " too long for \(disc.shortName). To fit, \(advice)."))
+                + " too long for \(disc.shortName). To fit, \(advice).", short: "Won't fit on \(disc.shortName)"))
         } else if checksDisc && vBitrate < BluRayEncoder.videoBitrateQualityFloor {
             warnings.append(PlanWarning(level: .caution, text:
-                "Video gets \(vBitrate / 1000) kbps to fit \(disc.shortName), below the 8,000 kbps where compression starts to show."
-                + (disc == .bd25 ? " BD-50 would double it." : "")))
+                "Video gets \(formatMbps(vBitrate / 100_000 * 100_000)) to fit \(disc.shortName). Below 8 Mbps, compression starts to show."
+                + (disc == .bd25 ? " BD-50 would double it." : ""), short: "Compression may show"))
         }
         warnings += sourceWarnings(info: info, standard: req.standard, audio: req.audio, capabilities: capabilities)
         for extra in extras {
@@ -183,31 +185,31 @@ struct EncodePlan: Equatable, Sendable {
             warnings += sourceWarnings(info: extra.mediaInfo, standard: extra.discStandard, audio: extra.audioSource,
                                        capabilities: capabilities)
                 .filter { $0.level >= .caution }
-                .map { PlanWarning(level: $0.level, text: "Extra “\(extra.name)”: \($0.text)") }
+                .map { PlanWarning(level: $0.level, text: "Extra “\(extra.name)”: \($0.text)", short: "Check the extras") }
         }
         if req.wantsMenu {
             switch settings.outputMode {
             case .bdmvFolder: break
             case .iso: break
             case .m2tsOnly:
-                warnings.append(PlanWarning(level: .info, text: "M2TS output has no menus. Author them in Toast, or choose BDMV Folder."))
+                warnings.append(PlanWarning(level: .info, text: "An M2TS file has no menu. Make one in Toast, or choose a BDMV folder or ISO."))
             }
         }
         if !req.extras.isEmpty && extras.isEmpty {
             warnings.append(PlanWarning(level: .caution, text: settings.outputMode == .m2tsOnly
                 ? "An M2TS file holds the film alone, so the extras are left off. Choose a BDMV folder or ISO to include them."
-                : "Extras are reached from a menu. Add one, or they're left off the disc."))
+                : "Extras are reached from a menu. Add one, or they're left off the disc.", short: "Extras left off"))
         } else if !extras.isEmpty, let template = req.menuTemplate, !template.includeExtras {
             warnings.append(PlanWarning(level: .caution, text:
-                "The menu's Extras button is off, so viewers can't get to the extras. They still take up space on the disc."))
+                "The menu's Extras button is off, so viewers can't get to the extras. They still take up space on the disc.", short: "Extras can't be reached"))
         }
         if !chapters.isEmpty && settings.outputMode == .m2tsOnly {
-            warnings.append(PlanWarning(level: .info, text: "Chapters live in the disc playlist, which M2TS output doesn't have. Add them in Toast."))
+            warnings.append(PlanWarning(level: .info, text: "An M2TS file has no chapters. Add them in Toast, or choose a BDMV folder or ISO."))
         }
         if req.subtitle != nil {
             let arial = ["/Library/Fonts/Arial.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf"]
             if !arial.contains(where: fileExists) {
-                warnings.append(PlanWarning(level: .caution, text: "Arial isn't installed, so subtitles may come out blank."))
+                warnings.append(PlanWarning(level: .caution, text: "Arial isn't installed, so subtitles may come out blank.", short: "Subtitles may be blank"))
             }
         }
         if info.height > 0 && info.height < req.standard.height * 2 / 3 {
@@ -227,14 +229,14 @@ struct EncodePlan: Equatable, Sendable {
         if let note = standard.rateNote(sourceFrameRate: info.frameRate,
                                         sourceInterlaced: info.sourceIsInterlaced) {
             switch note {
-            case .major(let m): warnings.append(PlanWarning(level: .caution, text: m))
+            case .major(let m): warnings.append(PlanWarning(level: .caution, text: m, short: "Motion may stutter"))
             case .minor(let m): warnings.append(PlanWarning(level: .info, text: m))
             }
         }
         if info.isHDR {
             warnings.append(capabilities.canTonemapHDR
-                ? PlanWarning(level: .info, text: "HDR source: tonemapped to SDR BT.709 for Blu-ray. For full control, export an SDR master.")
-                : PlanWarning(level: .caution, text: "HDR source and this ffmpeg can't tonemap, so colors will look washed out. Export an SDR Rec.709 master."))
+                ? PlanWarning(level: .info, text: "This master is HDR. Lacquer converts it to SDR for Blu-ray. For full control, export an SDR master.")
+                : PlanWarning(level: .caution, text: "This master is HDR and Lacquer can't convert it on this Mac, so colors will look washed out. Export an SDR Rec.709 master.", short: "HDR can't be converted"))
         }
         switch audio {
         case .silence:
@@ -242,10 +244,10 @@ struct EncodePlan: Equatable, Sendable {
         case .stream(let index):
             if let s = info.audioStream(index: index) {
                 if s.isAmbiguous {
-                    warnings.append(PlanWarning(level: .caution, text: "Audio track \(index) has 8 channels and no layout tag. It could be 7.1 or 5.1 plus a stereo fold-down. Check before encoding."))
+                    warnings.append(PlanWarning(level: .caution, text: "Audio track \(index) has 8 channels and no layout tag. It could be 7.1 or 5.1 plus a stereo fold-down. Check before encoding.", short: "Check the audio track"))
                 }
                 if s.isMono && info.monoStreams.count >= 2 {
-                    warnings.append(PlanWarning(level: .caution, text: "Only mono track \(index) is used. Pick the stereo or 5.1 option in the audio menu to combine the mono tracks."))
+                    warnings.append(PlanWarning(level: .caution, text: "Only mono track \(index) is used. Pick the stereo or 5.1 option in the audio menu to combine the mono tracks.", short: "Only one mono track used"))
                 }
             }
         case .discrete:
@@ -378,32 +380,6 @@ enum OutputNaming {
         case .iso:        return base.appendingPathExtension("iso")
         case .m2tsOnly:   return base.appendingPathExtension("m2ts")
         }
-    }
-}
-
-enum SubtitlePrep {
-    /// tsMuxeR reads SRT as UTF-8. Subtitle files from Windows tools are
-    /// often UTF-16 or Windows-1252, which come out as garbage or nothing,
-    /// so decode whatever the file is and write a clean UTF-8 copy.
-    static func utf8Text(from data: Data) -> String? {
-        if data.starts(with: [0xEF, 0xBB, 0xBF]) {
-            return String(data: data.dropFirst(3), encoding: .utf8)
-        }
-        if data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF]) {
-            return String(data: data, encoding: .utf16)
-        }
-        if let s = String(data: data, encoding: .utf8) { return s }
-        return String(data: data, encoding: .windowsCP1252)
-            ?? String(data: data, encoding: .isoLatin1)
-    }
-
-    static func writeUTF8Copy(of srt: URL, to dest: URL) throws {
-        let data = try Data(contentsOf: srt)
-        guard let text = utf8Text(from: data) else {
-            throw EncodePipeline.PipelineError.preflight("Couldn't read \(srt.lastPathComponent) as text.")
-        }
-        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
-        try normalized.write(to: dest, atomically: true, encoding: .utf8)
     }
 }
 
@@ -614,7 +590,7 @@ struct EncodePipeline {
         if let srt = req.subtitle {
             let copy = workDir.appendingPathComponent("subtitles.srt")
             do {
-                try SubtitlePrep.writeUTF8Copy(of: srt, to: copy)
+                try SubtitlePrep.writeSRT(from: srt, to: copy)
             } catch {
                 throw fail("Subtitle prep", error)
             }
@@ -783,8 +759,14 @@ struct EncodePipeline {
         for extra in req.authoredExtras {
             try await checkSource(extra.url, was: extra.mediaInfo, name: "The extra “\(extra.name)”",
                                   fix: "Take it off the disc and add it again")
+            guard !extra.isTooShort else {
+                throw PipelineError.preflight("The extra “\(extra.name)” is under a second long, too short for a disc. Take it off.")
+            }
         }
-        if let subtitle = req.subtitle { try Self.requireFile(subtitle, name: "The subtitle file") }
+        if let subtitle = req.subtitle {
+            try Self.requireFile(subtitle, name: "The subtitle file")
+            _ = try SubtitlePrep.read(subtitle)
+        }
 
         guard let template = req.menuTemplate, req.menu == nil, req.settings.outputMode != .m2tsOnly else { return }
         switch template.background {
@@ -834,6 +816,7 @@ struct EncodePipeline {
         guard abs(was.duration - now.duration) < 0.1 else { return false }
         var was = was
         was.duration = now.duration
+        was.videoDuration = now.videoDuration
         was.chapters = now.chapters
         return was == now
     }

@@ -59,7 +59,7 @@ final class FilmPlayer: ObservableObject {
     }
 
     var isPlaying: Bool { rate != 0 }
-    private var lastTime: Double { timecode.seconds(ofFrame: timecode.lastFrame(duration: info.duration)) }
+    private var lastTime: Double { timecode.seconds(ofFrame: timecode.lastFrame(duration: info.pictureDuration)) }
 
     /// The exact moment on screen; the clock is up to a thirtieth of a second behind.
     var now: Double {
@@ -244,7 +244,7 @@ final class FilmPlayer: ObservableObject {
 
     /// Goes to the frame at `seconds`.
     func seek(to seconds: Double) {
-        let frame = min(timecode.frame(at: seconds), timecode.lastFrame(duration: info.duration))
+        let frame = min(timecode.frame(at: seconds), timecode.lastFrame(duration: info.pictureDuration))
         clock.time = timecode.seconds(ofFrame: frame)
         show(clock.time, exact: true)
     }

@@ -296,7 +296,7 @@ struct ExtraFramePicker: View {
     /// for every frame it passes.
     @State private var shown: Double?
 
-    private var last: Double { max(0.1, extra.mediaInfo.duration - 0.5) }
+    private var last: Double { max(0.1, extra.mediaInfo.pictureDuration - 0.5) }
 
     var body: some View {
         let seconds = extra.frameSeconds

@@ -16,13 +16,13 @@ enum PlanFix: Equatable, Identifiable {
 
     var title: String {
         switch self {
-        case .useBD50: return "Use BD-50"
-        case .useSmallerAudio: return "Use 448 kbps Audio"
+        case .useBD50: return "Use BD-50 for Every Disc"
+        case .useSmallerAudio: return "Use 448 kbps for Every Disc"
         case .matchMaster(let standard): return "Use \(standard.shortName)"
         case .joinMonoTracks(let source): return source.channelCount >= 6 ? "Join the Tracks as 5.1" : "Join the Tracks as Stereo"
         case .addMenu: return "Add a Menu"
         case .showExtrasButton: return "Show the Extras Button"
-        case .useBDMVFolder: return "Make a BDMV Folder"
+        case .useBDMVFolder: return "Switch Every Disc to a BDMV Folder"
         case .reviewExtras: return "Go to Extras"
         }
     }
@@ -46,8 +46,10 @@ enum PlanFix: Equatable, Identifiable {
         case .joinMonoTracks: return "Change Audio Track"
         case .addMenu: return "Add Menu"
         case .showExtrasButton: return "Show Extras Button"
-        // These change the shared settings, which undo doesn't cover.
-        case .useBD50, .useSmallerAudio, .useBDMVFolder, .reviewExtras: return title
+        case .useBD50: return "Change Size"
+        case .useSmallerAudio: return "Change Audio Bitrate"
+        case .useBDMVFolder: return "Change Output"
+        case .reviewExtras: return title
         }
     }
 
@@ -84,7 +86,7 @@ enum PlanFix: Equatable, Identifiable {
         case .matchMaster(let standard): job.standardOverride = standard
         case .joinMonoTracks(let source): job.audioSource = source
         case .addMenu:
-            if job.menu == nil { job.menu = .suggested(forFilm: job.inputURL, duration: job.mediaInfo.duration) }
+            if job.menu == nil { job.menu = .suggested(forFilm: job.inputURL, duration: job.mediaInfo.pictureDuration) }
         case .showExtrasButton: job.menu?.includeExtras = true
         case .useBDMVFolder: settings.outputMode = .bdmvFolder
         case .reviewExtras: job.extras = []
@@ -100,6 +102,6 @@ extension EncodeCoordinator {
         }
         var newSettings = settings
         edit(jobID, fix.undoName) { fix.apply(to: &$0, &newSettings) }
-        settings = newSettings
+        editSettings(fix.undoName) { $0 = newSettings }
     }
 }

@@ -509,7 +509,7 @@ final class MenuStudioTests: XCTestCase {
         edits.change("Change Style") { $0.style = .poster }
         XCTAssertEqual(c.jobs[0].menu?.style, .poster)
         c.setMenu(nil, for: c.jobs[0].id)
-        edits.change("Change Accent Colour", merging: "accent") { $0.look.accent = 1 }
+        edits.change("Change Accent Color", merging: "accent") { $0.look.accent = 1 }
         XCTAssertNil(c.jobs[0].menu)
     }
 }

@@ -135,20 +135,22 @@ enum VideoStandard: String, CaseIterable, Identifiable, Codable, Sendable {
     /// The Blu-ray standard that carries a source's motion without dropping
     /// or repeating frames. Blu-ray has no 1080p25 or 1080p29.97, so 25p and
     /// 29.97p sources go out as 1080i flagged as progressive segmented
-    /// frames, and 50p/59.94p sources are paired into fields. Rates that
-    /// match nothing fall back to 1080p23.976.
+    /// frames, and 50p/59.94p sources are paired into fields. A phone or a
+    /// screen recording averages a little off its real rate (29.7 for 30),
+    /// so the nearest rate within 3% is the one meant. Rates that match
+    /// nothing fall back to 1080p23.976.
     static func suggested(forFrameRate fps: Double, interlaced: Bool) -> VideoStandard {
-        func near(_ a: Double, _ b: Double) -> Bool { abs(a - b) < 0.02 }
-        if interlaced {
-            if near(fps, 25) { return .i1080_25 }
-            if near(fps, 29.97) || near(fps, 30) { return .i1080_2997 }
-        }
-        if near(fps, 23.976) { return .p1080_2398 }
-        if near(fps, 24) { return .p1080_24 }
-        if near(fps, 25) || near(fps, 50) { return .i1080_25 }
-        if near(fps, 29.97) || near(fps, 30) || near(fps, 59.94) || near(fps, 60) { return .i1080_2997 }
-        return .p1080_2398
+        let rates: [(Double, VideoStandard)] = [
+            (24000.0 / 1001, .p1080_2398), (24, .p1080_24), (25, .i1080_25), (50, .i1080_25),
+            (30000.0 / 1001, .i1080_2997), (30, .i1080_2997), (60000.0 / 1001, .i1080_2997), (60, .i1080_2997),
+        ]
+        guard let nearest = rates.min(by: { abs($0.0 - fps) < abs($1.0 - fps) }),
+              abs(nearest.0 - fps) / nearest.0 < nearMiss else { return .p1080_2398 }
+        return nearest.1
     }
+
+    /// How far off a rate can average and still be that rate.
+    private static let nearMiss = 0.03
 
     /// How cleanly a source's frame rate maps onto this standard. Nil means
     /// every source frame (or field) lands on the disc once.
@@ -176,6 +178,11 @@ enum VideoStandard: String, CaseIterable, Identifiable, Codable, Sendable {
             let secondsPerFrame = 1 / abs(fps - base)
             let verb = fps > base ? "dropped" : "repeated"
             return .minor("\(sourceLabel) source on \(targetLabel): one frame \(verb) every \(Int(secondsPerFrame.rounded())) s.")
+        }
+        // The frames a variable-rate recording left out are the ones repeated.
+        if let base = clean.first(where: { abs(ratio($0) - 1) < Self.nearMiss }) {
+            let percent = max(1, Int((abs(ratio(base) - 1) * 100).rounded()))
+            return .minor("\(sourceLabel) on average, so about \(percent)% of frames are \(fps > base ? "dropped" : "repeated") to make \(targetLabel).")
         }
         let suggestion = Self.suggested(forFrameRate: fps, interlaced: sourceInterlaced)
         let hint = suggestion == self ? "" : " Use \(suggestion.shortName) instead."
@@ -483,6 +490,8 @@ struct MediaInfo: Equatable, Sendable {
     /// Pixel aspect ratio; 1 for square pixels. Anamorphic DV is 32:27 or 8:9.
     var sampleAspect: Double = 1
     var videoStartTime: Double = 0
+    /// Length of the picture alone, when the file says.
+    var videoDuration: Double?
     /// Chapters embedded in the file (Final Cut and Compressor write them),
     /// normalized; empty when it has none.
     var chapters: [DiscChapter] = []
@@ -490,6 +499,17 @@ struct MediaInfo: Equatable, Sendable {
     /// PQ (HDR10, Dolby Vision base layer) or HLG.
     var isHDR: Bool {
         colorTransfer == "smpte2084" || colorTransfer == "arib-std-b67"
+    }
+
+    /// The sound can run on after the last frame. Chapters and stills can't.
+    var pictureDuration: Double { min(duration, videoDuration ?? duration) }
+
+    /// HD video with no colour tag is BT.709, but ffmpeg takes it for BT.601
+    /// and shifts reds and greens.
+    var isUntaggedHD: Bool {
+        guard colorSpace.isEmpty || colorSpace == "unknown", !isHDR else { return false }
+        let isRGB = ["rgb", "bgr", "gbr", "argb", "abgr", "0rgb", "0bgr", "pal8"].contains { pixelFormat.hasPrefix($0) }
+        return !isRGB && (height >= 720 || width >= 1280)
     }
 
     /// Standard-definition matrices that need converting to BT.709.
@@ -635,8 +655,8 @@ struct EncodeJob: Identifiable, Equatable, Sendable {
     /// The chapters the disc gets: its own, or the ones the setting for
     /// every disc makes. Names from menus saved by older versions are filled in.
     func resolvedChapters(with settings: EncodeSettings) -> [DiscChapter] {
-        if let chapters { return DiscChapter.normalized(chapters, duration: mediaInfo.duration) }
-        return settings.chapters.chapterTimes(duration: mediaInfo.duration).enumerated().map { i, time in
+        if let chapters { return DiscChapter.normalized(chapters, duration: mediaInfo.pictureDuration) }
+        return settings.chapters.chapterTimes(duration: mediaInfo.pictureDuration).enumerated().map { i, time in
             DiscChapter(time: time, name: menu?.legacySceneName(i) ?? "")
         }
     }

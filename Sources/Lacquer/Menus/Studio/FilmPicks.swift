@@ -169,7 +169,7 @@ enum FrameSuggestions {
     static func times(film: URL, info: MediaInfo, ffmpeg: URL, canTonemap: Bool) async -> [Double] {
         if let times = known[film] { return times }
         let looks = await withTaskGroup(of: Look?.self) { group in
-            for t in candidates(duration: info.duration) {
+            for t in candidates(duration: info.pictureDuration) {
                 group.addTask {
                     guard let image = await FilmStills.shared.still(film: film, info: info, at: t, width: stillWidth,
                                                                     ffmpeg: ffmpeg, canTonemap: canTonemap) else { return nil }

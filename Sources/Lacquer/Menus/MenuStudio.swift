@@ -37,7 +37,7 @@ struct MenuPoster: View {
             // Slow to follow, so typing a title doesn't redraw the list on every key.
             MenuThumb(MenuInputs(job: job, template: menu, coordinator: coordinator), cornerRadius: cornerRadius, settle: 0.8)
         } else {
-            FilmStill(film: job.inputURL, info: job.mediaInfo, seconds: job.mediaInfo.duration * 0.25,
+            FilmStill(film: job.inputURL, info: job.mediaInfo, seconds: job.mediaInfo.pictureDuration * 0.25,
                       pixelWidth: pixelWidth, cornerRadius: cornerRadius)
         }
     }

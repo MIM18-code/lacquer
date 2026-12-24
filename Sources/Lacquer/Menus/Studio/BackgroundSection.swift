@@ -34,10 +34,11 @@ struct BackgroundSection: View {
                 .labelsHidden()
                 details
             }
-            SliderRow(title: "Darken", readout: "\(Int((template.look.shade * 100).rounded()))%",
+            SliderRow(title: "Darken", readout: template.look.shade == 1 ? "Style default"
+                          : "\(Int((template.look.shade / MenuLook.shadeRange.upperBound * 100).rounded()))%",
                       value: edits.binding(\.look.shade, "Change Shade", merging: "shade"), range: MenuLook.shadeRange,
                       isChanged: template.look.shade != 1,
-                      help: "How much the style darkens the picture so the text reads. 100% is the style's own amount.") {
+                      help: "How much the picture is darkened so the text reads") {
                 edits.change("Reset Shade") { $0.look.shade = 1 }
             }
             Divider()
@@ -58,10 +59,10 @@ struct BackgroundSection: View {
     private var details: some View {
         switch template.background {
         case .filmFrame(let seconds):
-            TimeRow(title: "Frame at", seconds: time(seconds) { .filmFrame(seconds: $0) }, duration: job.mediaInfo.duration)
+            TimeRow(title: "Frame at", seconds: time(seconds) { .filmFrame(seconds: $0) }, duration: job.mediaInfo.pictureDuration)
             frames(current: seconds) { .filmFrame(seconds: $0) }
         case .filmClip(let start):
-            TimeRow(title: "Starts at", seconds: time(start) { .filmClip(start: $0) }, duration: job.mediaInfo.duration)
+            TimeRow(title: "Starts at", seconds: time(start) { .filmClip(start: $0) }, duration: job.mediaInfo.pictureDuration)
             loopLength
             frames(current: start) { .filmClip(start: $0) }
         case .imageFile(let path):
@@ -133,7 +134,7 @@ struct BackgroundSection: View {
             case .imageFile(let path): lastImage = path
             case .videoFile(let path, let start): lastVideo = (path, start)
             }
-            let filmTime = lastFilmTime ?? (job.mediaInfo.duration * 0.25).rounded()
+            let filmTime = lastFilmTime ?? (job.mediaInfo.pictureDuration * 0.25).rounded()
             switch new {
             case .frame: set(.filmFrame(seconds: filmTime))
             case .clip: set(.filmClip(start: filmTime))
@@ -213,7 +214,7 @@ struct BackgroundSection: View {
             case .none: edits.change("Remove Music") { $0.music = .none }
             case .background:
                 guard template.background.moves else {
-                    model.say("A still picture has no sound of its own. Pick Clip or Video first.")
+                    model.say("A still picture has no sound of its own. Pick Clip or Video first.", isProblem: true)
                     return
                 }
                 edits.change("Change Music") { $0.music = .background }

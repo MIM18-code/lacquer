@@ -68,6 +68,8 @@ final class StudioModel: ObservableObject {
     struct Notice: Equatable {
         var text: String
         var canUndo = false
+        /// Something was refused, rather than done.
+        var isProblem = false
     }
 
     private(set) var inputs: MenuInputs?
@@ -360,8 +362,8 @@ final class StudioModel: ObservableObject {
 
     // MARK: Notices
 
-    func say(_ text: String, canUndo: Bool = false) {
-        let new = Notice(text: text, canUndo: canUndo)
+    func say(_ text: String, canUndo: Bool = false, isProblem: Bool = false) {
+        let new = Notice(text: text, canUndo: canUndo, isProblem: isProblem)
         notice = new
         if let window = NSApp?.mainWindow {
             NSAccessibility.post(element: window, notification: .announcementRequested,

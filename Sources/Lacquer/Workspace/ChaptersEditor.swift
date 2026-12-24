@@ -52,24 +52,21 @@ struct ChaptersWorkspace: View {
                     }
                     .frame(width: min(440, max(324, geo.size.width * 0.38)))
                     .frame(maxHeight: .infinity)
-                    .overlay(alignment: .bottom) { notice }
+                    // Makes the list shorter; laid over it, the message can
+                    // hide the very chapter it's about.
+                    .safeAreaInset(edge: .bottom, spacing: 0) { notice }
                 }
                 Divider()
                 ChaptersTimeline(model: model, list: list, isEditable: isEditable)
-                    .padding(.leading, 6)
+                    .padding(.leading, 15)
                     .padding(.trailing, 8)
                     .padding(.vertical, 6)
             }
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Color(nsColor: .textBackgroundColor))
         .background(ChapterKeyListener(onKey: press, onClose: model.player.close))
         .overlay {
-            if isDropTargeted {
-                RoundedRectangle(cornerRadius: 10)
-                    .strokeBorder(LacquerStyle.accent, lineWidth: 3)
-                    .padding(6)
-                    .allowsHitTesting(false)
-            }
+            if isDropTargeted { DropHint(text: "Import a chapter list, or add films as new discs") }
         }
         .onDrop(of: [.fileURL], delegate: ChapterFileDrop(isTargeted: $isDropTargeted, openList: openFile) { films in
             Task { await coordinator.loadInputs(films) }
@@ -95,7 +92,7 @@ struct ChaptersWorkspace: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                     if isEditable, !model.isFollowing {
-                        Button("Follow the Queue Setting") { model.followQueue() }
+                        Button("Use the Every Disc Setting") { model.followQueue() }
                             .buttonStyle(.borderless)
                             .foregroundStyle(LacquerStyle.accent)
                             .fixedSize()
@@ -133,7 +130,7 @@ struct ChaptersWorkspace: View {
             .accessibilityLabel("More")
             .popover(isPresented: $isShowingKeys, arrowEdge: .bottom) { ChaptersKeysPanel() }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 24)
         .padding(.vertical, 8)
     }
 
@@ -141,8 +138,8 @@ struct ChaptersWorkspace: View {
         guard isEditable else {
             return "This disc has started, so its chapters can't change."
         }
-        return model.isFollowing ? "From the queue setting: \(model.queueSetting). Any change here is for this disc only."
-                                 : "For this disc only. The queue setting is \(model.queueSetting)."
+        return model.isFollowing ? "From the Every Disc setting: \(model.queueSetting). Any change here is for this disc only."
+                                 : "For this disc only. The Every Disc setting is \(model.queueSetting)."
     }
 
     // MARK: - Player
@@ -252,7 +249,7 @@ struct ChaptersWorkspace: View {
         case .previous: model.goToPrevious()
         case .next: model.goToNext()
         case .start: model.player.seek(to: 0)
-        case .end: model.player.seek(to: model.info.duration)
+        case .end: model.player.seek(to: model.info.pictureDuration)
         case .add: model.add()
         case .delete: if let i = model.current { model.delete(i) }
         case .rename: if model.isEditable { naming = model.current }
@@ -306,7 +303,8 @@ private struct TransportBar: View {
                 .disabled(!isEditable)
                 .help("Add a chapter at the playhead (M)")
         }
-        .padding(.horizontal, 10)
+        .padding(.leading, 16)
+        .padding(.trailing, 10)
         .frame(height: 44)
     }
 

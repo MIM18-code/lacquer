@@ -46,7 +46,7 @@ enum Notifier {
         let total = done + failed
         if total == 1, let name = names.first {
             return done == 1
-                ? ("Disc ready: \(name)", "The queue is finished.")
+                ? ("Disc ready: \(name)", "Every disc in the list is finished.")
                 : ("Disc failed: \(name)", "Open Lacquer to see what went wrong.")
         }
         func discs(_ n: Int) -> String { n == 1 ? "1 disc" : "\(n) discs" }

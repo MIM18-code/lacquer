@@ -73,7 +73,7 @@ struct TextSection: View {
             .help("A PNG with a clear background, such as the film's own title. Choose it, or drop it here.")
             .dropDestination(for: URL.self) { urls, _ in
                 guard let url = urls.first(where: { $0.pathExtension.lowercased() == "png" }) else {
-                    model.say("Title art has to be a PNG.")
+                    model.say("Title art has to be a PNG.", isProblem: true)
                     return false
                 }
                 edits.change("Add Title Art") { $0.look.titleArt = url.path }

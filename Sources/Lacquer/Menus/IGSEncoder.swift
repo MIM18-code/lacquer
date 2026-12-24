@@ -155,7 +155,7 @@ enum IGSEncoder {
             case .tooManyButtons(let n): return "A menu page has \(n) buttons; HDMV allows 255 per page."
             case .compositionTooLarge(let n): return "A menu page's button table is \(n) bytes, more than one segment holds."
             case .graphicsTooLarge(let n, let limit):
-                return "A menu page's button graphics need \(n / 1024) KB even at 15 colours; players hold \(limit / 1024) KB. Use fewer or simpler buttons."
+                return "A menu page's button graphics need \(n / 1024) KB even at 15 colors; players hold \(limit / 1024) KB. Use fewer or simpler buttons."
             case .badButtonImage(let i, let why): return "Menu button \(i + 1): \(why)."
             }
         }

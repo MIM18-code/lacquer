@@ -35,16 +35,14 @@ struct DiscStateLine: Equatable {
 
     private static func waiting(plan: EncodePlan, settings: EncodeSettings) -> DiscStateLine {
         let disc = settings.discSize
-        let worst = plan.warnings.filter { $0.level > .info }.max { $0.level < $1.level }
-        if plan.isBlocked {
-            return DiscStateLine(text: "Won't fit on \(disc.shortName)", mark: .blocked, detail: worst?.text)
-        }
-        let mark: StatusMark? = worst == nil ? nil : .caution
-        if settings.outputMode == .m2tsOnly {
-            return DiscStateLine(text: "About \(formatGB(plan.estimatedBytes))", mark: mark, detail: worst?.text)
-        }
         let percent = Int((Double(plan.estimatedBytes) / Double(disc.capacityBytes) * 100).rounded())
-        return DiscStateLine(text: "Fills \(percent)% of \(disc.shortName)", mark: mark, detail: worst?.text)
+        let size = settings.outputMode == .m2tsOnly ? "About \(formatGB(plan.estimatedBytes))"
+                                                    : "Fills \(percent)% of \(disc.shortName)"
+        // The first of the most serious ones.
+        guard let level = plan.worstLevel, level > .info,
+              let worst = plan.warnings.first(where: { $0.level == level }) else { return DiscStateLine(text: size) }
+        return DiscStateLine(text: worst.short, mark: StatusMark(level),
+                             detail: level == .blocking ? worst.text : "\(size). \(worst.text)")
     }
 
     /// Up to the first full stop that ends a sentence, so one inside a file

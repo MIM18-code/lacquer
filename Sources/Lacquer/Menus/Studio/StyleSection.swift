@@ -67,11 +67,11 @@ struct StyleSection: View {
     private var colours: some View {
         let style = MenuStyle.style(for: template.style)
         return VStack(alignment: .leading, spacing: 12) {
-            ColourRow(title: "Accent", what: "accent colour", standard: style.accent, choices: accents,
-                      value: edits.binding(\.look.accent, "Change Accent Colour", merging: "accent"),
+            ColourRow(title: "Accent", what: "accent color", standard: style.accent, choices: accents,
+                      value: edits.binding(\.look.accent, "Change Accent Color", merging: "accent"),
                       help: "The mark on the selected button, and small details")
-            ColourRow(title: "Text", what: "text colour", standard: style.text, choices: [0xFFFFFF] + FilmPalette.texts(from: Array(accents.prefix(4))),
-                      value: edits.binding(\.look.text, "Change Text Colour", merging: "text colour"),
+            ColourRow(title: "Text", what: "text color", standard: style.text, choices: [0xFFFFFF] + FilmPalette.texts(from: Array(accents.prefix(4))),
+                      value: edits.binding(\.look.text, "Change Text Color", merging: "text colour"),
                       help: "The title and the buttons")
         }
     }
@@ -149,7 +149,7 @@ struct StyleSection: View {
                     }
                 Button("Use on Every Disc") {
                     let spread = edits.useOnEveryDisc()
-                    model.say(spread.message, canUndo: spread.changed > 0)
+                    model.say(spread.message, canUndo: spread.changed > 0, isProblem: spread.changed == 0 && spread.same == 0)
                 }
                 .disabled(coordinator.jobs.count < 2)
                 .help("Give every waiting disc this look. Each keeps its own title, picture and music, and a disc without a menu gets one.")
@@ -255,7 +255,7 @@ private struct ColourRow: View {
                     .labelsHidden()
                     .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous).inset(by: 3))
                     .padding(.trailing, -4)
-                    .help("Any other colour")
+                    .help("Any other color")
             }
             HStack(spacing: 7) {
                 swatch(standard, isSelected: value == nil, name: "Style default") { value = nil }

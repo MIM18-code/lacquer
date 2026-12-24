@@ -14,7 +14,7 @@ struct ChaptersImportSheet: View {
     @FocusState private var isTyping: Bool
 
     private var result: Result<ChapterImport.Reading, Error> {
-        Result { try ChapterImport.read(text, frameRate: model.info.frameRate, duration: model.info.duration, start: start) }
+        Result { try ChapterImport.read(text, frameRate: model.info.frameRate, duration: model.info.pictureDuration, start: start) }
     }
     private var hasOwn: Bool { !model.isFollowing && model.list.count > 1 }
     private var isEmpty: Bool { text.allSatisfy(\.isWhitespace) }

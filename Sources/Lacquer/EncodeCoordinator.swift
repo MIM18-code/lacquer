@@ -49,6 +49,11 @@ final class EncodeCoordinator: ObservableObject {
     @Published var tab: WorkspaceTab {
         didSet { defaults.set(tab.rawValue, forKey: Self.tabKey) }
     }
+    func show(error message: String, title: String) {
+        errorTitle = title
+        errorMessage = message
+    }
+
     /// The Activity panel at the bottom of the window.
     @Published var showsActivity = false
     @Published private(set) var undoStack: [UndoStep] = []
@@ -277,7 +282,7 @@ final class EncodeCoordinator: ObservableObject {
     func setChapters(_ chapters: [DiscChapter]?, for jobID: UUID, action: String = "Change Chapters",
                      merging key: String? = nil) {
         edit(jobID, action, merging: key) { job in
-            let duration = job.mediaInfo.duration
+            let duration = job.mediaInfo.pictureDuration
             job.chapters = chapters.map { DiscChapter.normalized($0, duration: duration) }
         }
     }
@@ -302,7 +307,7 @@ final class EncodeCoordinator: ObservableObject {
         for id in jobIDs {
             let before = jobs.first { $0.id == id }?.menu
             edit(id, action ?? "Apply \(design.name)", group: group) {
-                let base = $0.menu ?? .suggested(forFilm: $0.inputURL, duration: $0.mediaInfo.duration)
+                let base = $0.menu ?? .suggested(forFilm: $0.inputURL, duration: $0.mediaInfo.pictureDuration)
                 $0.menu = design.applied(to: base)
             }
             if jobs.first(where: { $0.id == id })?.menu != before { changed += 1 }
@@ -320,7 +325,12 @@ final class EncodeCoordinator: ObservableObject {
         var failures: [String] = []
         for url in urls {
             do {
-                added.append(DiscExtra(url: url, mediaInfo: try await MediaProbe(ffprobe: tools.ffprobe).probe(url)))
+                let extra = DiscExtra(url: url, mediaInfo: try await MediaProbe(ffprobe: tools.ffprobe).probe(url))
+                if extra.isTooShort {
+                    failures.append("\(url.lastPathComponent) is under a second long, too short for a disc.")
+                } else {
+                    added.append(extra)
+                }
             } catch {
                 failures.append(Self.unreadableMessage(for: url, error: error))
             }
@@ -376,10 +386,17 @@ final class EncodeCoordinator: ObservableObject {
     }
 
     struct UndoStep: Equatable {
-        var jobID: UUID
+        enum State: Equatable {
+            case disc(DiscEdits)
+            /// The settings every disc shares.
+            case shared(EncodeSettings)
+        }
+
+        /// nil for the shared settings.
+        var jobID: UUID?
         var name: String
-        var before: DiscEdits
-        var after: DiscEdits
+        var before: State
+        var after: State
         var key: String?
         var time: Date
         /// Steps made together, such as one design put on several discs,
@@ -402,27 +419,52 @@ final class EncodeCoordinator: ObservableObject {
         let after = DiscEdits(job)
         guard after != before else { return }
         jobs[index] = job
+        record(UndoStep(jobID: id, name: name, before: .disc(before), after: .disc(after), key: key, time: now(),
+                        group: group))
+    }
+
+    /// Every change a person makes to the settings all discs share goes
+    /// through here, so it can be undone too.
+    func editSettings(_ name: String, merging key: String? = nil, _ change: (inout EncodeSettings) -> Void) {
+        let before = settings
+        var after = settings
+        change(&after)
+        guard after != before else { return }
+        settings = after
+        record(UndoStep(jobID: nil, name: name, before: .shared(before), after: .shared(after), key: key, time: now()))
+    }
+
+    private func record(_ step: UndoStep) {
         redoStack = []
-        let time = now()
-        if let key, let last = undoStack.last, last.key == key, last.jobID == id,
-           time.timeIntervalSince(last.time) < Self.undoMergeWindow {
-            undoStack[undoStack.count - 1].after = after
-            undoStack[undoStack.count - 1].time = time
+        if let key = step.key, let last = undoStack.last, last.key == key, last.jobID == step.jobID,
+           step.time.timeIntervalSince(last.time) < Self.undoMergeWindow {
+            undoStack[undoStack.count - 1].after = step.after
+            undoStack[undoStack.count - 1].time = step.time
             // Typed and then deleted again: nothing left to undo.
-            if last.before == after { undoStack.removeLast() }
+            if last.before == step.after { undoStack.removeLast() }
             return
         }
-        undoStack.append(UndoStep(jobID: id, name: name, before: before, after: after, key: key, time: time,
-                                  group: group))
+        undoStack.append(step)
         if undoStack.count > Self.undoLimit { undoStack.removeFirst(undoStack.count - Self.undoLimit) }
     }
 
-    private func isEditable(_ id: UUID) -> Bool {
-        jobs.first { $0.id == id }?.status.isEditable ?? false
+    /// A disc that has started keeps what it has. The shared settings can
+    /// always change; only discs still waiting read them.
+    private func canChange(_ step: UndoStep) -> Bool {
+        guard let id = step.jobID else { return true }
+        return jobs.first { $0.id == id }?.status.isEditable ?? false
     }
 
-    var canUndo: Bool { Self.lastSteps(undoStack).contains { isEditable($0.jobID) } }
-    var canRedo: Bool { Self.lastSteps(redoStack).contains { isEditable($0.jobID) } }
+    private func restore(_ state: UndoStep.State, of step: UndoStep) {
+        guard canChange(step) else { return }
+        switch state {
+        case .shared(let old): settings = old
+        case .disc(let edits): if let id = step.jobID { mutateJob(id: id) { edits.apply(to: &$0) } }
+        }
+    }
+
+    var canUndo: Bool { Self.lastSteps(undoStack).contains(where: canChange) }
+    var canRedo: Bool { Self.lastSteps(redoStack).contains(where: canChange) }
 
     /// The newest step and the others made with it, newest first.
     private static func lastSteps(_ stack: [UndoStep]) -> [UndoStep] {
@@ -435,8 +477,7 @@ final class EncodeCoordinator: ObservableObject {
         guard canUndo else { return }
         let steps = Self.lastSteps(undoStack)
         undoStack.removeLast(steps.count)
-        // A disc of the group that has started encoding keeps what it has.
-        for step in steps where isEditable(step.jobID) { mutateJob(id: step.jobID) { step.before.apply(to: &$0) } }
+        for step in steps { restore(step.before, of: step) }
         redoStack += steps
         select(oneOf: steps)
     }
@@ -445,7 +486,7 @@ final class EncodeCoordinator: ObservableObject {
         guard canRedo else { return }
         let steps = Self.lastSteps(redoStack)
         redoStack.removeLast(steps.count)
-        for step in steps where isEditable(step.jobID) { mutateJob(id: step.jobID) { step.after.apply(to: &$0) } }
+        for step in steps { restore(step.after, of: step) }
         // Typing after a redo starts a new step.
         undoStack += steps.map {
             var done = $0
@@ -455,9 +496,11 @@ final class EncodeCoordinator: ObservableObject {
         select(oneOf: steps)
     }
 
-    /// Shows a disc the undo changed, staying put when the one shown is among them.
+    /// Shows what the undo changed, staying on the disc shown when it's among them.
     private func select(oneOf steps: [UndoStep]) {
-        if !steps.contains(where: { $0.jobID == selectedJobID }) { selectedJobID = steps.first?.jobID }
+        if steps.contains(where: { $0.jobID == nil }) {
+            tab = .disc
+        } else if !steps.contains(where: { $0.jobID == selectedJobID }) { selectedJobID = steps.first?.jobID }
     }
 
     private func dropUndo(for id: UUID) {
@@ -576,7 +619,7 @@ final class EncodeCoordinator: ObservableObject {
     var confirmStop: (EncodeJob) -> Bool = { job in
         let alert = NSAlert()
         alert.messageText = "Stop and delete the partial disc?"
-        alert.informativeText = "\(job.inputURL.lastPathComponent) is \(Int(job.progress * 100))% encoded. Stopping deletes what's done so far. The rest of the queue stays."
+        alert.informativeText = "\(job.inputURL.lastPathComponent) is \(Int(job.progress * 100))% encoded. Stopping deletes what's done so far. The other discs stay in the list."
         alert.addButton(withTitle: "Keep Encoding")
         let stop = alert.addButton(withTitle: "Stop")
         stop.hasDestructiveAction = true

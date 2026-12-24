@@ -16,7 +16,7 @@ extension EncodeCoordinator {
     }
 
     func addMenu(to job: EncodeJob) {
-        setMenu(.suggested(forFilm: job.inputURL, duration: job.mediaInfo.duration), for: job.id, action: "Add Menu")
+        setMenu(.suggested(forFilm: job.inputURL, duration: job.mediaInfo.pictureDuration), for: job.id, action: "Add Menu")
     }
 
     func chooseSubtitles(for job: EncodeJob) {
@@ -25,7 +25,17 @@ extension EncodeCoordinator {
         panel.message = "Choose an .srt subtitle file for \(job.name)"
         panel.prompt = "Add"
         panel.directoryURL = job.inputURL.deletingLastPathComponent()
-        if panel.runModal() == .OK, let url = panel.url { setSubtitle(url, for: job.id) }
+        if panel.runModal() == .OK, let url = panel.url { addSubtitles(url, to: job.id) }
+    }
+
+    /// Reads the file first, so a wrong one is refused now and not at Start.
+    func addSubtitles(_ url: URL, to jobID: UUID) {
+        do {
+            _ = try SubtitlePrep.read(url)
+            setSubtitle(url, for: jobID)
+        } catch {
+            show(error: error.localizedDescription, title: "Those subtitles weren't added")
+        }
     }
 
     func chooseExtras(for job: EncodeJob) {
@@ -48,7 +58,7 @@ extension EncodeCoordinator {
         panel.canCreateDirectories = true
         panel.prompt = "Save Here"
         panel.message = "Choose where finished discs are saved"
-        if panel.runModal() == .OK, let url = panel.url { settings.outputFolderPath = url.path }
+        if panel.runModal() == .OK, let url = panel.url { editSettings("Change Save Location") { $0.outputFolderPath = url.path } }
     }
 
     func showInFinder(_ url: URL?) {

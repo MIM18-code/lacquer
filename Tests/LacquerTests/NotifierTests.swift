@@ -5,7 +5,7 @@ final class NotifierTests: XCTestCase {
     func testOneDiscDone() {
         let m = Notifier.summary(done: 1, failed: 0, names: ["Night Ferry"])
         XCTAssertEqual(m.title, "Disc ready: Night Ferry")
-        XCTAssertEqual(m.body, "The queue is finished.")
+        XCTAssertEqual(m.body, "Every disc in the list is finished.")
     }
 
     func testOneDiscFailed() {

@@ -75,7 +75,10 @@ struct DiscExtra: Identifiable, Equatable, Sendable {
         self.frame = frame
     }
 
-    var frameSeconds: Double { min(frame ?? mediaInfo.duration * 0.25, max(0, mediaInfo.duration - 0.5)) }
+    /// tsMuxeR writes nothing for a clip this short.
+    var isTooShort: Bool { mediaInfo.pictureDuration < 1 }
+
+    var frameSeconds: Double { min(frame ?? mediaInfo.pictureDuration * 0.25, max(0, mediaInfo.pictureDuration - 0.5)) }
 }
 
 /// An extra as written to queue.json; its media info is probed again.

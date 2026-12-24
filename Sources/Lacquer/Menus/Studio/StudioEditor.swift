@@ -68,7 +68,8 @@ struct StudioEditor: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .padding(.horizontal, 14)
+        .padding(.leading, 24)
+        .padding(.trailing, 14)
         .padding(.top, 12)
         .padding(.bottom, 8)
     }
@@ -85,7 +86,7 @@ struct StudioEditor: View {
     /// A picture or video becomes the background, a sound file the music.
     private func useDropped(_ urls: [URL]) -> Bool {
         guard let url = urls.first(where: { StudioFiles.kind(of: $0) != nil }), let kind = StudioFiles.kind(of: url) else {
-            model.say("That file isn't a picture, a video or sound.")
+            model.say("That file isn't a picture, a video or sound.", isProblem: true)
             return false
         }
         switch kind {
@@ -141,7 +142,8 @@ private struct StudioBar: View {
                     .help(hidesInspector ? "Show the settings beside the preview" : "Hide the settings for a larger preview")
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.leading, 24)
+        .padding(.trailing, 14)
         .frame(height: 44)
     }
 
@@ -283,8 +285,8 @@ private struct StudioCaption: View {
     var body: some View {
         HStack(spacing: 10) {
             if let notice = model.notice {
-                Label(notice.text, systemImage: "checkmark.circle.fill")
-                    .labelStyle(NoticeLabel())
+                Label(notice.text, systemImage: (notice.isProblem ? StatusMark.caution : .done).symbol)
+                    .labelStyle(NoticeLabel(color: (notice.isProblem ? StatusMark.caution : .done).color))
                     .help(notice.text)
                 if notice.canUndo {
                     Button("Undo") {
@@ -322,16 +324,18 @@ private struct StudioCaption: View {
         switch model.pageIndex == 0 ? model.selection : nil {
         case .title: return "Drag, or use the arrow keys. Click again to edit the text."
         case .buttons: return "Drag, or use the arrow keys."
-        case nil where page.kind == .main: return "Click the title or the buttons to move them. Drop a picture to use it."
+        case nil where page.kind == .main: return "Drag the title or the buttons to move them. Drop a picture to use it."
         case nil: return "This page is laid out for you. Pages, on the right, sets what it shows."
         }
     }
 }
 
 private struct NoticeLabel: LabelStyle {
+    let color: Color
+
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 6) {
-            configuration.icon.foregroundStyle(.green)
+            configuration.icon.foregroundStyle(color)
             configuration.title.lineLimit(1)
         }
     }
@@ -359,7 +363,8 @@ private struct StudioFilmstrip: View {
                             .padding(.leading, 4)
                     }
                 }
-                .padding(.horizontal, 14)
+                .padding(.leading, 24)
+                .padding(.trailing, 14)
                 .padding(.vertical, 10)
             }
             .onChange(of: model.pageIndex) { proxy.scrollTo($0) }

@@ -120,6 +120,8 @@ struct BluRayEncoder {
         if source.usesBT601Matrix && !source.isHDR {
             // SD sources use the BT.601 matrix; Blu-ray HD is BT.709.
             scale += ":in_color_matrix=bt601:out_color_matrix=bt709"
+        } else if source.isUntaggedHD {
+            scale += ":in_color_matrix=bt709:out_color_matrix=bt709"
         }
         scale += ":out_range=tv"
         if standard.isInterlaced && source.sourceIsInterlaced {

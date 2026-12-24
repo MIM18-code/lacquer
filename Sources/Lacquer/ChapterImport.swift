@@ -298,7 +298,7 @@ enum ChapterImport {
             }
             let around = timeRegex.stringByReplacingMatches(in: line, range: NSRange(line.startIndex..., in: line), withTemplate: "")
             if matches.count > 1, around.allSatisfy({ ",; ".contains($0) }) {
-                // Bare times on one line, the way the queue setting takes them.
+                // Bare times on one line, the way the Every Disc setting takes them.
                 for m in matches { found.add(line[m], name: "", line: i + 1) }
                 continue
             }

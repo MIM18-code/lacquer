@@ -18,7 +18,7 @@ struct DiscTab: View {
                     WarningList(job: job, plan: plan)
                 case .cancelled:
                     Callout(mark: .stopped, text: "Stopped. The partial disc was deleted.") {
-                        Button("Put Back in Line") { coordinator.retry(job) }
+                        Button("Retry") { coordinator.retry(job) }
                             .help("Encode this disc again from the beginning")
                     }
                     WarningList(job: job, plan: plan)
@@ -286,7 +286,8 @@ private struct DoneView: View {
                     .help(output.path)
                     Spacer(minLength: 12)
                     if job.logURL != nil {
-                        Button("Open Log") { coordinator.openLog(of: job) }
+                        Button("Show Log") { coordinator.openLog(of: job) }
+                            .help("Open the full record of what happened (⌘L)")
                     }
                     Button("Show in Finder") { coordinator.showInFinder(output) }
                 }
@@ -458,10 +459,12 @@ private struct ThisDiscPanel: View {
     private var chapters: some View {
         HStack(spacing: 8) {
             let count = coordinator.chapters(for: job).count
-            value(count == 0 ? "None" : "\(count)\(job.chapters == nil ? chapterRule : "")")
+            value(count == 0 ? "None" : mode == .m2tsOnly ? leftOff : "\(count)\(job.chapters == nil ? chapterRule : "")")
             jump(editable ? "Edit…" : "Show", to: .chapters, help: "Go to the Chapters tab")
         }
     }
+
+    private var leftOff: String { "Left off an M2TS file" }
 
     private var chapterRule: String {
         switch settings.chapters.mode {
@@ -475,7 +478,7 @@ private struct ThisDiscPanel: View {
     private var menu: some View {
         if let menu = job.menu {
             HStack(spacing: 8) {
-                value(mode == .m2tsOnly ? "Left off an M2TS file" : menu.style.displayName)
+                value(mode == .m2tsOnly ? leftOff : menu.style.displayName)
                 jump(editable ? "Edit…" : "Show", to: .menu, help: "Go to the Menu tab")
             }
         } else if !editable {
@@ -503,7 +506,8 @@ private struct ThisDiscPanel: View {
         } else {
             HStack(spacing: 8) {
                 let total = job.extras.map(\.mediaInfo.duration).reduce(0, +)
-                value("\(job.extras.count == 1 ? "1 extra" : "\(job.extras.count) extras"), \(formatDuration(total))")
+                value(mode == .m2tsOnly ? leftOff
+                      : "\(job.extras.count == 1 ? "1 extra" : "\(job.extras.count) extras"), \(formatDuration(total))")
                 jump(editable ? "Edit…" : "Show", to: .extras, help: "Go to the Extras tab")
             }
         }
@@ -560,7 +564,7 @@ private struct EveryDiscPanel: View {
     var body: some View {
         SettingsPanel(title: "Every Disc", caption: "Shared by all discs that haven't started") {
             SettingRow(title: "Size") {
-                Picker("Size", selection: $coordinator.settings.discSize) {
+                Picker("Size", selection: setting(\.discSize, "Change Size")) {
                     Text("BD-25, single layer").tag(DiscSize.bd25)
                     Text("BD-50, dual layer").tag(DiscSize.bd50)
                 }
@@ -568,7 +572,7 @@ private struct EveryDiscPanel: View {
                 .fixedSize()
             }
             SettingRow(title: "Output", note: outputNote) {
-                Picker("Output", selection: $coordinator.settings.outputMode) {
+                Picker("Output", selection: setting(\.outputMode, "Change Output")) {
                     Text("BDMV folder").tag(OutputMode.bdmvFolder)
                     Text("Disc image (.iso)").tag(OutputMode.iso)
                     Text("M2TS for Toast").tag(OutputMode.m2tsOnly)
@@ -579,7 +583,7 @@ private struct EveryDiscPanel: View {
             SettingRow(title: "Save to") {
                 Menu {
                     Button("Choose Folder…") { coordinator.chooseOutputFolder() }
-                    Button("Next to Each Master") { coordinator.settings.outputFolderPath = nil }
+                    Button("Next to Each Master") { coordinator.editSettings("Change Save Location") { $0.outputFolderPath = nil } }
                         .disabled(coordinator.settings.outputFolderPath == nil)
                 } label: {
                     Text(coordinator.settings.outputFolder?.lastPathComponent ?? "Next to each master")
@@ -591,7 +595,7 @@ private struct EveryDiscPanel: View {
             }
             SettingRow(title: "Video format", note: coordinator.settings.videoStandard == nil
                        ? "Keeps every frame. 25 and 29.97 fps masters become 1080i, the only Blu-ray format at those rates." : nil) {
-                Picker("Video format", selection: $coordinator.settings.videoStandard) {
+                Picker("Video format", selection: setting(\.videoStandard, "Change Video Format")) {
                     Text("Match each master").tag(VideoStandard?.none)
                     Divider()
                     ForEach(VideoStandard.allCases) { Text($0.rawValue).tag(VideoStandard?.some($0)) }
@@ -600,13 +604,13 @@ private struct EveryDiscPanel: View {
                 .fixedSize()
             }
             SettingRow(title: "Two-pass encode", note: "Takes about twice as long and looks better. Leave it on for the final disc.") {
-                Toggle("Two-pass encode", isOn: $coordinator.settings.twoPass)
+                Toggle("Two-pass encode", isOn: setting(\.twoPass, "Change Two-Pass Encode"))
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .controlSize(.small)
             }
             SettingRow(title: "Audio bitrate") {
-                Picker("Audio bitrate", selection: $coordinator.settings.audioBitrateKbps) {
+                Picker("Audio bitrate", selection: setting(\.audioBitrateKbps, "Change Audio Bitrate")) {
                     Text("448 kbps").tag(448)
                     Text("640 kbps").tag(640)
                 }
@@ -616,7 +620,7 @@ private struct EveryDiscPanel: View {
                 .help("AC-3. 640 is the usual choice for 5.1; stereo and mono stop at 448.")
             }
             SettingRow(title: "Chapters", note: chaptersNote, isLast: coordinator.settings.chapters.mode != .custom) {
-                Picker("Chapters", selection: $coordinator.settings.chapters.mode) {
+                Picker("Chapters", selection: setting(\.chapters.mode, "Change Chapters")) {
                     Text("None").tag(ChaptersMode.none)
                     Text("Every 5 minutes").tag(ChaptersMode.auto5)
                     Text("Every 10 minutes").tag(ChaptersMode.auto10)
@@ -626,7 +630,7 @@ private struct EveryDiscPanel: View {
                 .fixedSize()
             }
             if coordinator.settings.chapters.mode == .custom {
-                TextField("Chapter times", text: $coordinator.settings.chapters.customText,
+                TextField("Chapter times", text: setting(\.chapters.customText, "Change Chapter Times", merging: "chapter times"),
                           prompt: Text("0:00, 5:30, 12:00"), axis: .vertical)
                     .labelsHidden()
                     .font(.system(.body, design: .monospaced))
@@ -635,6 +639,12 @@ private struct EveryDiscPanel: View {
                     .padding(12)
             }
         }
+    }
+
+    private func setting<Value>(_ path: WritableKeyPath<EncodeSettings, Value>, _ name: String,
+                                merging key: String? = nil) -> Binding<Value> {
+        Binding(get: { coordinator.settings[keyPath: path] },
+                set: { new in coordinator.editSettings(name, merging: key) { $0[keyPath: path] = new } })
     }
 
     private var outputNote: String {

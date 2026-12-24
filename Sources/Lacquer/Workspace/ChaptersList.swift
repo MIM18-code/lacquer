@@ -25,6 +25,11 @@ struct ChaptersList: View {
                 // Keep the row being typed in still.
                 if let current, naming == nil { proxy.scrollTo(current) }
             }
+            .onChange(of: model.notice) { notice in
+                // The message shortens the list, which can push the row out.
+                guard notice != nil, naming == nil, let current = model.current else { return }
+                DispatchQueue.main.async { proxy.scrollTo(current) }
+            }
             .onChange(of: naming) { row in
                 guard let row, list.indices.contains(row) else { return }
                 // Seeing the scene helps name it.
@@ -135,13 +140,14 @@ private struct ChapterRow: View {
         .padding(.vertical, 2)
         .background(
             RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .fill(naming == index ? Color(nsColor: .textBackgroundColor) : Color.primary.opacity(isEditable && isHovering ? 0.05 : 0))
+                .fill(naming == index ? Color(nsColor: .textBackgroundColor) : Color.primary.opacity(isEditable ? isHovering ? 0.1 : 0.05 : 0))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 4, style: .continuous)
                 .strokeBorder(LacquerStyle.accent.opacity(naming == index ? 0.8 : 0), lineWidth: 1.5)
         )
         .padding(.leading, -5)
+        .help(isEditable ? "Click to name this chapter. The menu shows the name." : "")
         .accessibilityLabel("Name of chapter \(index + 1)")
     }
 

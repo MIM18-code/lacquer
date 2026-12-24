@@ -1,5 +1,7 @@
 # GUI test pass for Lacquer (prompt for Codex with computer use)
 
+Kept as a record. It describes the 0.2.0 window; the tabbed window and menu studio replaced it in December 2026, so rewrite the steps before using it again.
+
 Paste everything below the line into Codex. It tests the notarized DMG at `packaging/dist/Lacquer-0.2.0-arm64.dmg`; change the version if it has moved on.
 
 ---

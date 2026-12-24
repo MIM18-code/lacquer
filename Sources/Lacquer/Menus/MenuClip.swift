@@ -39,7 +39,7 @@ struct MenuSource: Sendable {
         self.url = url
         self.info = info
         self.fileStart = fileStart
-        self.pictureEnd = pictureEnd ?? info.duration
+        self.pictureEnd = pictureEnd ?? info.pictureDuration
     }
 
     static func probe(_ url: URL, ffmpeg: URL) async throws -> MenuSource {
@@ -78,8 +78,7 @@ struct MenuSource: Sendable {
             throw MenuClipError.unreadable(url, error.localizedDescription)
         }
         // The sound can run past the picture, so the file's own length isn't enough.
-        let pictureEnd = pictures.first.flatMap { seconds($0["duration"]) }
-            .map { info.videoStartTime - fileStart + $0 }
+        let pictureEnd = pictures.isEmpty ? nil : info.videoDuration.map { info.videoStartTime - fileStart + $0 }
         return MenuSource(url: url, info: info, fileStart: fileStart, pictureEnd: pictureEnd)
     }
 
@@ -228,9 +227,7 @@ struct MenuPicture: Sendable {
         f.append("fps=24000/1001")
         if abs(source.info.sampleAspect - 1) > 0.001 { f.append("scale=w=trunc(iw*sar/2)*2:h=ih:flags=lanczos,setsar=1") }
         let p = placement, v = visible
-        let untagged = source.info.colorSpace.isEmpty || source.info.colorSpace == "unknown"
-        // Untagged HD is BT.709; ffmpeg would take it for BT.601.
-        let matrix = untagged && source.info.height >= 720 && motion.hdrTransfer == nil ? ":in_color_matrix=bt709" : ""
+        let matrix = source.info.isUntaggedHD && motion.hdrTransfer == nil ? ":in_color_matrix=bt709" : ""
         f.append("scale=\(Int(p.width)):\(Int(p.height)):force_original_aspect_ratio=increase:force_divisible_by=2:flags=lanczos\(matrix)")
         // Tonemapping after the resize is several times faster on a 4K master.
         if let transfer = motion.hdrTransfer { f += BluRayEncoder.tonemapFilters(transfer: transfer) }

@@ -144,7 +144,7 @@ enum HeadlessCLI {
             }
         }
         if opts["--menu"] != nil || opts["--menu-template"] != nil {
-            var template = MenuTemplate.suggested(forFilm: input, duration: info.duration)
+            var template = MenuTemplate.suggested(forFilm: input, duration: info.pictureDuration)
             if let path = opts["--menu-template"] {
                 do {
                     template = try Self.template(fromFile: URL(fileURLWithPath: path), over: template)
@@ -251,7 +251,7 @@ enum HeadlessCLI {
                 .map { DiscChapter(time: $0.time, name: $0.name ?? "", frame: $0.frame) }
         }
         return try ChapterImport.parse(SubtitlePrep.utf8Text(from: data) ?? "",
-                                       frameRate: info.frameRate, duration: info.duration)
+                                       frameRate: info.frameRate, duration: info.pictureDuration)
     }
 
     private static func fail(_ message: String, code: Int32 = 1) -> Int32 {

@@ -85,7 +85,7 @@ struct ContentView: View {
                 Label("Add Films", systemImage: "plus")
             }
             .labelStyle(.titleAndIcon)
-            .help("Add finished masters; each becomes one disc (⌘O)")
+            .help("Add finished masters, or drop them anywhere in the window. Each becomes one disc. (⌘O)")
 
             Toggle(isOn: $coordinator.showsActivity) {
                 Label("Activity", systemImage: "list.bullet.rectangle")

@@ -8,7 +8,7 @@ struct MenuGallery: View {
     @EnvironmentObject private var coordinator: EncodeCoordinator
     @ObservedObject var designs: MenuDesignLibrary
 
-    private var start: MenuTemplate { .suggested(forFilm: job.inputURL, duration: job.mediaInfo.duration) }
+    private var start: MenuTemplate { .suggested(forFilm: job.inputURL, duration: job.mediaInfo.pictureDuration) }
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 18, alignment: .top), count: 3)
 
     var body: some View {

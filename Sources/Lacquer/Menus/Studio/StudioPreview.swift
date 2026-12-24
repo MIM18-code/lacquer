@@ -395,7 +395,7 @@ private struct PlayingScreen: View {
         switch playing {
         case .film(let start):
             FilmStill(film: job.inputURL, info: job.mediaInfo,
-                      seconds: min(start + MenuRenderer.thumbnailOffset, max(0, job.mediaInfo.duration - 0.5)),
+                      seconds: min(start + MenuRenderer.thumbnailOffset, max(0, job.mediaInfo.pictureDuration - 0.5)),
                       pixelWidth: 960, cornerRadius: 0)
         case .extra(let n):
             if job.extras.indices.contains(n) {

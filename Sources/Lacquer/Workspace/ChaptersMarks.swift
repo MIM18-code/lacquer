@@ -15,7 +15,7 @@ struct ChapterMarks {
         timecode = FilmTimecode(frameRate: frameRate)
     }
 
-    init(_ info: MediaInfo) { self.init(duration: info.duration, frameRate: info.frameRate) }
+    init(_ info: MediaInfo) { self.init(duration: info.pictureDuration, frameRate: info.frameRate) }
 
     enum Problem: LocalizedError, Equatable {
         case tooClose(String), pastEnd(String), firstStays, notATime(String)

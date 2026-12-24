@@ -262,8 +262,10 @@ final class UDFImageWriter {
         }
         let layout = try plan(paths: files)
 
+        // Without the disc's name in it, which can already be as long as a
+        // file name may be.
         let temp = iso.deletingLastPathComponent()
-            .appendingPathComponent(".\(iso.lastPathComponent).partial-\(UUID().uuidString)")
+            .appendingPathComponent(".lacquer-\(UUID().uuidString).partial")
         do {
             let writer = try UDFImageWriter(url: temp, header: header, diskSize: total,
                                             metadataSectors: layout.metadataSectors,

@@ -49,7 +49,7 @@ extension MenuInputs {
     @MainActor
     init(job: EncodeJob, template: MenuTemplate, coordinator: EncodeCoordinator) {
         let info = job.mediaInfo
-        self.init(film: job.inputURL, duration: info.duration,
+        self.init(film: job.inputURL, duration: info.pictureDuration,
                   hdrTransfer: info.isHDR && coordinator.capabilities.canTonemapHDR ? info.colorTransfer : nil,
                   deinterlace: info.sourceIsInterlaced, template: template, content: coordinator.menuContent(for: job))
     }

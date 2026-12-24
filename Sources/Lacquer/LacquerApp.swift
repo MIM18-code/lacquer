@@ -99,7 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let coordinator, coordinator.isRunning else { return .terminateNow }
         let alert = NSAlert()
         alert.messageText = "Stop encoding and quit?"
-        alert.informativeText = "The current disc stops and its partial output is deleted. The rest of the queue is kept for next time."
+        alert.informativeText = "The current disc stops and its partial output is deleted. The other discs are kept for next time."
         // Return keeps encoding; quitting takes a deliberate click.
         alert.addButton(withTitle: "Keep Encoding")
         let quit = alert.addButton(withTitle: "Quit")

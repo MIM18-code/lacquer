@@ -323,7 +323,7 @@ struct HDMVMenuAuthor {
                                     marks: [muxed.firstPTS / 2])
             try write(ClipInfoWriter.data(clip), bdmv, "CLIPINF/\(name).clpi")
             try write(PlaylistWriter.data(playlist), bdmv, "PLAYLIST/\(name).mpls")
-            logger?.write("Menu page \(p + 1): \(page.buttons.count) buttons, \(display.paletteSize) colours, \(display.codedBytes / 1024) KB of graphics, \(units.count) frames, \(muxed.sourcePackets) packets → STREAM/\(name).m2ts")
+            logger?.write("Menu page \(p + 1): \(page.buttons.count) buttons, \(display.paletteSize) colors, \(display.codedBytes / 1024) KB of graphics, \(units.count) frames, \(muxed.sourcePackets) packets → STREAM/\(name).m2ts")
             onLog?("  ✓ menu page \(p + 1)")
         }
 

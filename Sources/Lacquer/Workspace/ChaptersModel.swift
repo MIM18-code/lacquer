@@ -39,7 +39,7 @@ final class ChaptersModel: ObservableObject {
         info = job.mediaInfo
         marks = ChapterMarks(job.mediaInfo)
         player = FilmPlayer(film: job.inputURL, info: job.mediaInfo)
-        timeline = .init(duration: job.mediaInfo.duration)
+        timeline = .init(duration: job.mediaInfo.pictureDuration)
         self.coordinator = coordinator
         clockWatch = player.clock.$time.sink { [weak self] time in
             guard let self else { return }
@@ -87,7 +87,7 @@ final class ChaptersModel: ObservableObject {
         guard list != saved else { return }
         coordinator.setChapters(list, for: jobID, action: action, merging: key)
         updateCurrent()
-        if wasFollowing { say("This disc now has its own chapters. The queue setting no longer changes them.") }
+        if wasFollowing { say("This disc now has its own chapters. The Every Disc setting no longer changes them.") }
     }
 
     private func attempt(_ change: () throws -> Void) {
@@ -208,7 +208,7 @@ final class ChaptersModel: ObservableObject {
     }
 
     func bringIn(_ chapters: [DiscChapter], replacing: Bool) {
-        commit(DiscChapter.normalized((replacing ? [] : saved) + chapters, duration: info.duration), "Import Chapters")
+        commit(DiscChapter.normalized((replacing ? [] : saved) + chapters, duration: info.pictureDuration), "Import Chapters")
         player.seek(to: 0)
     }
 
@@ -216,11 +216,11 @@ final class ChaptersModel: ObservableObject {
 
     func followQueue() {
         guard isEditable else { return }
-        coordinator.setChapters(nil, for: jobID, action: "Follow Queue Setting")
+        coordinator.setChapters(nil, for: jobID, action: "Use Every Disc Setting")
         updateCurrent()
     }
 
-    /// The setting for every disc, to finish "The queue setting is …".
+    /// The setting for every disc, to finish "The Every Disc setting is …".
     var queueSetting: String {
         switch coordinator.settings.chapters.mode {
         case .none: return "no chapters"

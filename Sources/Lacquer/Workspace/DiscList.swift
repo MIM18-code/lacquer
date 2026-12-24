@@ -53,24 +53,21 @@ struct DiscList: View {
             .foregroundStyle(.secondary)
             .monospacedDigit()
             .lineLimit(1)
-            HStack(spacing: 6) {
-                Button {
-                    coordinator.chooseAndAddFiles()
-                } label: {
-                    Label("Add", systemImage: "plus")
+            let canRetry = coordinator.jobs.contains { $0.status.canRetry }
+            let canClear = coordinator.jobs.contains { $0.status == .done }
+            if canRetry || canClear {
+                HStack(spacing: 6) {
+                    if canRetry {
+                        Button("Retry All") { coordinator.retryFailed() }
+                            .help("Put every failed or stopped disc back in line")
+                    }
+                    if canClear {
+                        Button("Clear Done") { coordinator.clearFinished() }
+                            .help("Take finished discs off the list. Their files stay where they are.")
+                    }
                 }
-                .help("Add films to the list (⌘O), or drop them anywhere in the window")
-                Spacer(minLength: 0)
-                if coordinator.jobs.contains(where: { $0.status.canRetry }) {
-                    Button("Retry All") { coordinator.retryFailed() }
-                        .help("Put every failed or stopped disc back in line")
-                }
-                if coordinator.jobs.contains(where: { $0.status == .done }) {
-                    Button("Clear Done") { coordinator.clearFinished() }
-                        .help("Take finished discs off the list. Their files stay where they are.")
-                }
+                .controlSize(.small)
             }
-            .controlSize(.small)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)

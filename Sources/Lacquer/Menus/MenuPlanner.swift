@@ -625,8 +625,12 @@ enum MenuPlanner {
     static let panelRect = CGRect(x: 0, y: 0, width: 736, height: 1080)
 
     /// Moves both groups by as much of the wanted offset as keeps them
-    /// inside title-safe, and says how much that was.
+    /// inside title-safe and off each other, and says how much that was. A
+    /// placement that suits one film's title can be shared with a film whose
+    /// title is three lines tall, so the buttons give way.
     private static func place(_ page: inout PlannedPage, _ wanted: MenuPlacement) -> MenuPlacement {
+        guard !wanted.isDefault else { return wanted }
+        let home = page
         func offset(_ want: Double, _ low: CGFloat, _ high: CGFloat, _ safeLow: CGFloat, _ safeHigh: CGFloat) -> CGFloat {
             let least = min(0, safeLow - low).rounded(.up), most = max(0, safeHigh - high).rounded(.down)
             return min(max(CGFloat(want.isFinite ? want : 0).rounded(), least), most)
@@ -644,6 +648,20 @@ enum MenuPlanner {
             page.move(.buttons, dx: dx, dy: dy)
             (used.buttonsX, used.buttonsY) = (Double(dx), Double(dy))
         }
+        guard let title = page.bounds(of: .title), let buttons = page.bounds(of: .buttons),
+              let titleHome = home.bounds(of: .title), let buttonsHome = home.bounds(of: .buttons) else { return used }
+        // No closer than 24, or than the style itself puts them.
+        let gap = min(24, max(0, max(titleHome.minY - buttonsHome.maxY, buttonsHome.minY - titleHome.maxY).rounded(.down)))
+        let taken = title.insetBy(dx: 0, dy: -gap)
+        guard buttons.intersects(taken) else { return used }
+        let free = [(taken.minY - buttons.maxY).rounded(.down), (taken.maxY - buttons.minY).rounded(.up)]
+            .filter { buttons.minY + $0 >= safe.minY && buttons.maxY + $0 <= safe.maxY }
+        guard let dy = free.min(by: { abs($0) < abs($1) }) else {
+            page = home
+            return MenuPlacement()
+        }
+        page.move(.buttons, dx: 0, dy: dy)
+        used.buttonsY += Double(dy)
         return used
     }
 
