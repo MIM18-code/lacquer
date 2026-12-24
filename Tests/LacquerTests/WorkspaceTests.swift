@@ -194,6 +194,7 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(c.undoStack.last?.name, "Add Menu")
         c.apply(.useBD50, to: job.id)
         XCTAssertEqual(c.settings.discSize, .bd50)
+        XCTAssertEqual(c.undoStack.map(\.name), ["Add Menu", "Change Size"])
         XCTAssertFalse(c.plan(for: c.jobs[0]).warnings.contains { $0.level > .info })
         c.undo()
         XCTAssertEqual(c.settings.discSize, .bd25)

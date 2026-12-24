@@ -124,6 +124,10 @@ enum ChapterImport {
             }
         }
 
+        var fraction: Double {
+            if case .clock(_, let fraction) = self { return fraction } else { return 0 }
+        }
+
         init(seconds: Double) {
             let whole = Int(seconds)
             self = .clock(.init(hours: whole / 3600, minutes: whole / 60 % 60, seconds: whole % 60),
@@ -204,16 +208,15 @@ enum ChapterImport {
         // One time with frames makes the whole list timecode: a bare
         // 01:00:00 next to 01:02:10:12 was read off the same display.
         let usesTimecode = found.entries.contains { if case .timecode = $0.stamp { return true } else { return false } }
-        func seconds(_ stamp: Stamp) -> Double {
+        let dropsFrames = found.entries.contains { if case .timecode(_, true) = $0.stamp { return true } else { return false } }
+        /// Where `fields` is on the clock `stamp` was read off.
+        func seconds(_ fields: FilmTimecode.Fields, as stamp: Stamp) -> Double {
             switch stamp {
-            case .timecode(let f, let drop):
-                return timecode.seconds(ofFrame: timecode.frame(f, drop: drop))
-            case .clock(let f, let fraction):
-                if usesTimecode {
-                    let drop = found.entries.contains { if case .timecode(_, true) = $0.stamp { return true } else { return false } }
-                    return timecode.seconds(ofFrame: timecode.frame(f, drop: drop)) + fraction
-                }
-                return Double(f.hours * 3600 + f.minutes * 60 + f.seconds) + fraction
+            case .timecode(_, let drop):
+                return timecode.seconds(ofFrame: timecode.frame(fields, drop: drop))
+            case .clock:
+                if usesTimecode { return timecode.seconds(ofFrame: timecode.frame(fields, drop: dropsFrames)) }
+                return Double(fields.hours * 3600 + fields.minutes * 60 + fields.seconds) + Double(fields.frames) / Double(timecode.nominal)
             }
         }
 
@@ -224,7 +227,7 @@ enum ChapterImport {
                     "There's no frame \(f.frames) at \(VideoStandard.formatRate(timecode.exact)) fps, this film's rate. Was the timeline another rate?"))
                 continue
             }
-            entries.append((entry, seconds(entry.stamp)))
+            entries.append((entry, seconds(entry.stamp.fields, as: entry.stamp) + entry.stamp.fraction))
         }
         entries.sort { $0.time < $1.time }
         reading.problems.sort { $0.line < $1.line }
@@ -232,10 +235,10 @@ enum ChapterImport {
         // The timeline's start.
         var offset = FilmTimecode.Fields()
         if let start {
-            guard let frame = timecode.typedFrame(start) else {
+            guard let typed = timecode.typedFields(start) else {
                 throw ImportError.badStart(start)
             }
-            offset = timecode.fields(ofFrame: frame)
+            offset = typed
         } else if let first = entries.first, let last = entries.last, first.entry.stamp.fields.hours > 0 {
             let f = first.entry.stamp.fields
             let onTheHour = usesTimecode && f.minutes == 0 && f.seconds == 0 && f.frames == 0
@@ -243,30 +246,31 @@ enum ChapterImport {
                 offset.hours = f.hours
             } else if found.fromTimeline || last.time >= duration {
                 // A first marker at 02:10 is most likely over an hour into a
-                // timeline that starts at 01:00, if the last one fits that.
-                offset.hours = last.time - 3600 <= duration ? 1 : f.hours
+                // timeline that starts at 01:00, if as many fit that. The last
+                // can sit just past the end of the film.
+                func fitting(_ hours: Int) -> Int {
+                    entries.filter { $0.time - seconds(.init(hours: hours), as: $0.entry.stamp) < duration + 1 }.count
+                }
+                offset.hours = fitting(1) == fitting(f.hours) ? 1 : f.hours
             }
         }
         if offset != FilmTimecode.Fields() {
-            reading.start = timecode.string(frame: timecode.frame(offset))
-            for i in entries.indices {
-                switch entries[i].entry.stamp {
-                case .timecode(_, let drop): entries[i].time -= timecode.seconds(ofFrame: timecode.frame(offset, drop: drop))
-                case .clock: entries[i].time -= seconds(.clock(offset, fraction: 0))
-                }
-            }
+            reading.start = timecode.string(frame: timecode.frame(offset, drop: dropsFrames), drop: dropsFrames)
+            for i in entries.indices { entries[i].time -= seconds(offset, as: entries[i].entry.stamp) }
             if start == nil {
                 reading.notes.insert("These times start at \(reading.start), so that was taken off each one.", at: 0)
             }
         }
 
-        let inside = entries.filter { $0.time > -0.001 && $0.time < duration - 0.001 }
-        let before = entries.filter { $0.time <= -0.001 }.count, past = entries.count - inside.count - before
+        let before = entries.filter { $0.time <= -0.001 }.count, past = entries.filter { $0.time >= duration - 0.001 }.count
+        let inside = entries.filter { $0.time > -0.001 && DiscChapter.fits(max(0, $0.time), duration: duration) }
+        let atEnd = entries.count - inside.count - before - past
         if before > 0 { reading.notes.append("Left out \(before) before the start of the film.") }
+        if atEnd > 0 { reading.notes.append("Left out \(atEnd) in the last half second of the film.") }
         if past > 0 { reading.notes.append("Left out \(past) past the end of the film, \(formatDuration(duration)).") }
         var close = 0
         for (entry, time) in inside {
-            if let last = reading.chapters.last, time - last.time < ChapterMarks.gap {
+            if let last = reading.chapters.last, !DiscChapter.isGap(time - last.time) {
                 close += 1
                 if last.name.isEmpty { reading.chapters[reading.chapters.count - 1].name = entry.name }
             } else {
@@ -307,7 +311,7 @@ enum ChapterImport {
                 var name = String(line[first.upperBound...])
                 // "0:00 - 2:30 Opening" gives a start and an end.
                 name = name.replacingOccurrences(of: #"^\s*(?:[-–—>]+|to)\s*"# + time, with: "", options: .regularExpression)
-                name = name.replacingOccurrences(of: #"^\s*[\])]?\s*[-–—:|•>,]*\s*"#, with: "", options: .regularExpression)
+                name = name.replacingOccurrences(of: #"^\s*[\])]?\s*[-–—:;|•>,]*\s*"#, with: "", options: .regularExpression)
                 found.add(line[first], name: name.isEmpty && before.contains(where: \.isLetter) ? trimEnd(before) : name, line: i + 1)
             } else if line[last.upperBound...].allSatisfy({ " ])-–—.,|".contains($0) }) {
                 // "Opening 0:00 - 2:30": the start is the one before the dash.
@@ -360,10 +364,13 @@ enum ChapterImport {
 
     /// nil when the text isn't laid out in columns.
     private static func table(_ text: String) -> Found? {
-        // Drop-frame timecode has semicolons of its own.
-        let hasDropFrame = text.range(of: #"\d\d[:;]\d\d[:;]\d\d;\d\d"#, options: .regularExpression) != nil
+        // Drop-frame timecode has semicolons of its own. "1:05:00;12 Days
+        // Later" isn't that when another time has a semicolon and no frames.
+        let hasDropFrame = text.range(of: #"(?<![\d:;])\d{1,2}[:;]\d\d[:;]\d\d;\d\d(?!\d)"#, options: .regularExpression) != nil
+            && text.range(of: #"(?<![\d:;])\d{1,3}(?::\d\d){1,2};(?!\d\d(?!\d))"#, options: .regularExpression) == nil
         for delimiter in (hasDropFrame ? ["\t", ","] : ["\t", ",", ";"]) as [Character] {
-            guard let rows = rows(text, delimiter: delimiter) else { continue }
+            let rows = rows(text, delimiter: delimiter)
+            guard rows.contains(where: { $0.cells.count > 1 }) else { continue }
             if let found = headed(rows) ?? unheaded(rows) { return found }
         }
         return nil
@@ -442,36 +449,46 @@ enum ChapterImport {
         return found
     }
 
-    /// Splits delimited text, with quoted fields that can hold delimiters,
-    /// doubled quotes and line breaks. nil if a quote never closes.
-    private static func rows(_ text: String, delimiter: Character) -> [(line: Int, cells: [String])]? {
+    /// Splits delimited text. A cell in quotes can hold delimiters, doubled
+    /// quotes and line breaks; other quotes are part of the words.
+    private static func rows(_ text: String, delimiter: Character) -> [(line: Int, cells: [String])] {
         var rows: [(line: Int, cells: [String])] = []
-        var cells: [String] = [], cell = "", quoted = false, wasQuoted = false
+        var cells: [String] = [], cell = ""
         var line = 1, start = 1
         func endCell() {
             cells.append(cell.trimmingCharacters(in: .whitespaces))
             cell = ""
-            wasQuoted = false
+        }
+        /// The cell inside the quotes that open at `open`, and where it ends.
+        func quotedCell(at open: String.Index) -> (cell: String, end: String.Index)? {
+            var inside = "", i = text.index(after: open)
+            while let quote = text[i...].firstIndex(of: "\"") {
+                inside += text[i..<quote]
+                i = text.index(after: quote)
+                if i < text.endIndex, text[i] == "\"" {
+                    inside += "\""
+                    i = text.index(after: i)
+                    continue
+                }
+                let after = text[i...].first { $0 != " " }
+                guard after == nil || after == delimiter || after == "\n" else { return nil }
+                // Premiere writes "Heroes" with a marker's own quotes. A
+                // spreadsheet's tabbed text only quotes cells that need it,
+                // unless it quotes them all.
+                guard delimiter != "\t" || text.hasPrefix("\"")
+                        || (inside.contains { "\",\n".contains($0) } && !inside.contains("\t")) else { return nil }
+                return (inside, i)
+            }
+            return nil
         }
         var i = text.startIndex
         while i < text.endIndex {
             let c = text[i]
-            let next = text.index(after: i)
-            if quoted {
-                if c == "\"" {
-                    if next < text.endIndex, text[next] == "\"" {
-                        cell.append("\"")
-                        i = text.index(after: next)
-                        continue
-                    }
-                    quoted = false
-                } else {
-                    cell.append(c)
-                }
-            } else if c == "\"", !wasQuoted, cell.allSatisfy(\.isWhitespace) {
-                quoted = true
-                wasQuoted = true
-                cell = ""
+            if c == "\"", cell.allSatisfy(\.isWhitespace), let quoted = quotedCell(at: i) {
+                cell = quoted.cell
+                line += quoted.cell.filter { $0 == "\n" }.count
+                i = quoted.end
+                continue
             } else if c == delimiter {
                 endCell()
             } else if c == "\n" {
@@ -483,12 +500,11 @@ enum ChapterImport {
                 cell.append(c)
             }
             if c == "\n" { line += 1 }
-            i = next
+            i = text.index(after: i)
         }
-        guard !quoted else { return nil }
         endCell()
         rows.append((start, cells))
-        return rows.contains { $0.cells.count > 1 } ? rows : nil
+        return rows
     }
 
     // MARK: - Resolve markers

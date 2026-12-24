@@ -39,7 +39,7 @@ struct EncodeRequest: Sendable {
         self.subtitle = job.subtitleURL
         self.subtitleLanguage = job.subtitleLanguageCode.isEmpty ? "eng" : job.subtitleLanguageCode
         self.menuTemplate = Features.discMenus ? job.menu : nil
-        self.chapters = job.resolvedChapters(with: settings)
+        self.chapters = job.chapters
         self.extras = job.extras
     }
 
@@ -102,17 +102,12 @@ struct EncodePlan: Equatable, Sendable {
         // frames, so a chapter (from Next or a menu) starts exactly on it
         // instead of at the GOP before.
         let chapters = (req.chapters.map { DiscChapter.normalized($0, duration: info.pictureDuration) }
-                        ?? settings.chapters.chapterTimes(duration: info.pictureDuration).map { DiscChapter(time: $0) })
+                        ?? settings.chapters.chapters(duration: info.pictureDuration, menu: req.menuTemplate))
             .map { chapter -> DiscChapter in
                 var c = chapter
                 c.time = req.standard.frameStart(nearest: c.time)
                 return c
             }
-            // Nothing plays after a mark in the last half second. tsMuxeR
-            // leaves out a mark past the picture, and then the menu's button
-            // for it has nowhere to go.
-            .filter { $0.time == 0 || $0.time < info.pictureDuration - 0.5 }
-            .reduce(into: [DiscChapter]()) { if $0.last?.time != $1.time { $0.append($1) } }
 
         // The film and its extras share the disc at one bitrate, after the
         // menu clips have taken theirs.
@@ -203,8 +198,14 @@ struct EncodePlan: Equatable, Sendable {
             warnings.append(PlanWarning(level: .caution, text:
                 "The menu's Extras button is off, so viewers can't get to the extras. They still take up space on the disc.", short: "Extras can't be reached"))
         }
+        // A disc's own chapters can outlast its film when the master is replaced by a shorter one.
+        let leftOff = (req.chapters ?? []).filter { !DiscChapter.fits($0.time, duration: info.pictureDuration) }.count
         if !chapters.isEmpty && settings.outputMode == .m2tsOnly {
             warnings.append(PlanWarning(level: .info, text: "An M2TS file has no chapters. Add them in Toast, or choose a BDMV folder or ISO."))
+        } else if leftOff > 0 {
+            warnings.append(PlanWarning(level: .caution, text: leftOff == 1
+                ? "1 chapter falls in the last half second of the film or after it, so it's left off."
+                : "\(leftOff) chapters fall in the last half second of the film or after it, so they're left off.", short: "Chapters left off"))
         }
         if req.subtitle != nil {
             let arial = ["/Library/Fonts/Arial.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf"]

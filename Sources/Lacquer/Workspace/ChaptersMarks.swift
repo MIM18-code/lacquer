@@ -7,9 +7,6 @@ struct ChapterMarks {
     let duration: Double
     let timecode: FilmTimecode
 
-    /// Closest two marks can be: a disc can only jump to about this precisely.
-    static let gap = 0.5
-
     init(duration: Double, frameRate: Double) {
         self.duration = duration
         timecode = FilmTimecode(frameRate: frameRate)
@@ -39,9 +36,9 @@ struct ChapterMarks {
     /// Frames the mark at `index` can sit on without meeting its neighbours.
     func room(for index: Int, in list: [DiscChapter]) -> ClosedRange<Int> {
         guard index > 0 else { return 0...0 }
-        let from = Int(((list[index - 1].time + Self.gap) * timecode.exact - 0.001).rounded(.up))
+        let from = Int(((list[index - 1].time + DiscChapter.gap) * timecode.exact - 0.001).rounded(.up))
         let end = index + 1 < list.count ? list[index + 1].time : duration
-        let to = Int(((end - Self.gap) * timecode.exact + 0.001).rounded(.down))
+        let to = Int(((end - DiscChapter.gap) * timecode.exact + 0.001).rounded(.down))
         return from...max(from, to)
     }
 
@@ -59,7 +56,7 @@ struct ChapterMarks {
         // With no chapters yet, the film's start needs one too.
         let base = list.isEmpty ? [DiscChapter(time: 0)] : list
         let time = timecode.seconds(ofFrame: timecode.frame(at: seconds))
-        if list.isEmpty, time < Self.gap { return (base, 0) }
+        if list.isEmpty, !DiscChapter.isGap(time) { return (base, 0) }
         try check(time, against: base)
         let index = base.firstIndex { $0.time > time } ?? base.count
         var result = base
@@ -87,10 +84,10 @@ struct ChapterMarks {
     }
 
     private func check(_ time: Double, against list: [DiscChapter]) throws {
-        // Half a frame of slack, so a gap of exactly half a second passes.
-        let gap = Self.gap - 0.5 / timecode.exact
-        guard time <= duration - gap else { throw Problem.pastEnd(timecode.string(frame: timecode.lastFrame(duration: duration))) }
-        if let near = list.first(where: { abs($0.time - time) < gap }) {
+        guard DiscChapter.fits(time, duration: duration) else {
+            throw Problem.pastEnd(timecode.string(frame: timecode.lastFrame(duration: duration)))
+        }
+        if let near = list.first(where: { !DiscChapter.isGap(abs($0.time - time)) }) {
             throw Problem.tooClose(timecode.string(at: near.time))
         }
     }
