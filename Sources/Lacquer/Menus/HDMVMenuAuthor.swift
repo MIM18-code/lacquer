@@ -10,6 +10,9 @@ import Foundation
 /// - Movie object 0 is the film (title 1). It plays 00000.mpls from the
 ///   chapter mark in GPR0 (0 = the start), with subtitles shown if GPR2 is 1,
 ///   and goes back to the first menu page when the film ends.
+/// - A title moves GPR0 or GPR3 to GPR1 and clears it before it plays.
+///   Registers last until the disc comes out, so the player's own title
+///   search would otherwise repeat what the last button asked for.
 /// - Movie object 1 + p selects page p's default button, then plays its
 ///   playlist (01000 + p) in a loop. The page's IG composition names no
 ///   default button, so the player uses that stored selection, and a loop
@@ -28,6 +31,8 @@ struct HDMVMenuAuthor {
 
     static let filmPlaylist = 0
     static let chapterRegister = 0
+    /// What the title now playing was asked for: its chapter or caller.
+    static let takenRegister = 1
     static let subtitleRegister = 2
     static let callerRegister = 3
     /// 1080p23.976: every BD player supports it, whatever the film's format.
@@ -40,7 +45,8 @@ struct HDMVMenuAuthor {
     static let maxLoopSeconds: Double = 600
 
     /// Extras take the numbers between the film and the menu pages.
-    static let maxExtras = 999
+    /// With the film they make 999 titles, the most a disc can have.
+    static let maxExtras = 998
     static func extraPlaylist(_ extra: Int) -> Int { 1 + extra }
     static func menuPlaylist(page: Int) -> Int { 1000 + page }
     static func menuObject(page: Int) -> Int { 1 + page }
@@ -76,6 +82,11 @@ struct HDMVMenuAuthor {
             + (loops ? [.goto(line + 1)] : [])
     }
 
+    /// Moves what a button asked for into `takenRegister`, and forgets it.
+    private static func take(_ register: Int) -> [NavCommand] {
+        [.move(register: takenRegister, from: register), .move(register: register, value: 0)]
+    }
+
     static func navigation(for menu: DiscMenu, film: PlaylistSummary, extras: Int = 0) throws -> Navigation {
         guard (0...maxExtras).contains(extras) else {
             throw MenuError.invalid("the disc has \(extras) extras, and \(maxExtras) is the most")
@@ -100,10 +111,11 @@ struct HDMVMenuAuthor {
                       .ifEqual(register: subtitleRegister, value: 1),
                       .setSubtitleStream(1, displayed: true)]
         }
+        film0 += take(chapterRegister)
         let k = film0.count
-        film0 += [.ifEqual(register: chapterRegister, value: 0),
+        film0 += [.ifEqual(register: takenRegister, value: 0),
                   .goto(k + 4),
-                  .playPlaylist(filmPlaylist, markInRegister: chapterRegister),
+                  .playPlaylist(filmPlaylist, markInRegister: takenRegister),
                   .goto(k + 5),
                   .playPlaylist(filmPlaylist),
                   .jumpObject(first)]
@@ -162,12 +174,12 @@ struct HDMVMenuAuthor {
         }
         var titles = [IndexTable.Entry(movieObject: 0, interactive: false)]
         for (n, buttons) in callers.enumerated() {
-            var play: [NavCommand] = [.playPlaylist(extraPlaylist(n))]
+            var play = take(callerRegister) + [.playPlaylist(extraPlaylist(n))]
             var back: [NavCommand] = []
             let backStart = play.count + 2 * buttons.count + 1
             for (k, caller) in buttons.enumerated() {
                 let line = backStart + back.count
-                play += [.ifEqual(register: callerRegister, value: k + 1), .goto(line)]
+                play += [.ifEqual(register: takenRegister, value: k + 1), .goto(line)]
                 // Also with a still menu, which would otherwise run on into
                 // the next caller's page if a player ever left the still.
                 back += show(page: caller.page, button: caller.button, loops: true, at: line)

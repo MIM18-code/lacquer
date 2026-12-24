@@ -22,6 +22,11 @@
  * A page's clip can be a still or moving, silent or with sound: nothing here
  * depends on how long it runs, and it may start over during any check.
  *
+ * The player's own title search: after a chapter button and Top Menu, title 1
+ * starts from its beginning, and after an extra's button and Top Menu, that
+ * extra's title goes to the first page when it ends. Players keep a menu's
+ * registers from title to title, so a button's choice could linger.
+ *
  * Rapid presses: libbluray runs a button's commands on the next read, and a
  * second activation before that replaces them. VLC doesn't read while
  * paused, and handles quick key presses between reads, so Subtitles Off
@@ -679,6 +684,56 @@ static void check_action(int p, int b)
     }
 }
 
+/* Presses the menu's last button that does `action`, and goes back to the
+ * menu once its playlist has started. Returns the button's value, or -1 when
+ * no button does that. */
+static int press_and_leave(const char *action)
+{
+    int p = -1, b = -1;
+    for (int q = 0; q < m.npages; q++)
+        for (int k = 0; k < m.pages[q].n; k++)
+            if (!strcmp(m.pages[q].b[k].action, action)) { p = q; b = k; }
+    if (p < 0) return -1;
+    int value = m.pages[p].b[b].value;
+    int ok = open_page(p) && select_button(&m.pages[p], b);
+    int starts = c.playlist_starts;
+    key(BD_VK_ENTER, "ENTER");
+    ok = ok && pump(6000, new_playlist, starts);
+    pump(60, never, 0);
+    if (!ok || !open_page(m.first)) check(0, "%s %d, then Top Menu, before a title search", action, value + 1);
+    return value;
+}
+
+static void check_title_search(void)
+{
+    int ch = press_and_leave("playChapter");
+    if (ch > 0) {
+        int starts = c.playlist_starts;
+        c.chapter = -1;
+        int ok = bd_play_title(bd, 1) > 0 && pump(6000, film_started, starts) && pump(400, on_chapter, 1);
+        double t = bd_tell_time(bd) / 90000.0;
+        check(ok && c.title == 1 && t < 0.5,
+              "title search to 1 after the button for chapter %d: the film plays from chapter %d at %.2f s (want chapter 1 at 0 s)",
+              ch + 1, c.chapter, t);
+    }
+    int n = press_and_leave("playExtra");
+    if (n >= 0 && n < m.nextras) {
+        const Extra *ex = &m.extras[n];
+        int starts = c.playlist_starts;
+        g_playlist = ex->playlist;
+        int ok = bd_play_title(bd, 2 + (unsigned)n) > 0 && pump(6000, playlist_started, starts);
+        pump(60, never, 0);
+        starts = c.playlist_starts;
+        clear_log();
+        if (ex->duration > 3) bd_seek_time(bd, (uint64_t)((ex->duration - 2) * 90000));
+        pump(60000, new_playlist, starts);
+        ok = ok && wait_page(m.first, starts);
+        check(ok && selected(&m.pages[m.first]) == m.pages[m.first].def,
+              "title search to %d after that extra's button: playlist %05d follows it, button %d selected (want page %d, button %d)",
+              2 + n, c.playlist, selected(&m.pages[m.first]), m.first + 1, m.pages[m.first].def);
+    }
+}
+
 int main(int argc, char **argv)
 {
     const char *disc = NULL, *map_path = NULL;
@@ -748,6 +803,7 @@ int main(int argc, char **argv)
     }
     for (int n = 0; n < m.nextras; n++)
         check(m.extras[n].tried, "a button on the menu plays extra %d “%s”", n + 1, m.extras[n].name);
+    check_title_search();
 
 done:
     bd_close(bd);
