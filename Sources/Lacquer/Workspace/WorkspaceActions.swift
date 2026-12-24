@@ -21,8 +21,8 @@ extension EncodeCoordinator {
 
     func chooseSubtitles(for job: EncodeJob) {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [UTType(filenameExtension: "srt") ?? .plainText, .plainText]
-        panel.message = "Choose an .srt subtitle file for \(job.name)"
+        panel.allowedContentTypes = ["srt", "vtt"].compactMap { UTType(filenameExtension: $0) } + [.plainText]
+        panel.message = "Choose an .srt or .vtt subtitle file for \(job.name)"
         panel.prompt = "Add"
         panel.directoryURL = job.inputURL.deletingLastPathComponent()
         if panel.runModal() == .OK, let url = panel.url { addSubtitles(url, to: job.id) }

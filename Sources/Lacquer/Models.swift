@@ -639,6 +639,8 @@ struct EncodeJob: Identifiable, Equatable, Sendable {
     var chapters: [DiscChapter]?
     /// Bonus films, reached from the menu.
     var extras: [DiscExtra] = []
+    /// Extras left out because their drive isn't connected.
+    var offlineExtras: [OfflineExtra] = []
     var status: JobStatus = .pending
     var stage: EncodeStage = .idle
     var progress: Double = 0
@@ -650,6 +652,8 @@ struct EncodeJob: Identifiable, Equatable, Sendable {
     var startedOutputMode: OutputMode?
     /// The video standard the job was started with, for the same reason.
     var startedStandard: VideoStandard?
+    /// And the chapters.
+    var startedChapters: [DiscChapter]?
     /// Set when the job finishes or fails after writing a log.
     var outputURL: URL?
     var logURL: URL?
@@ -664,6 +668,7 @@ struct EncodeJob: Identifiable, Equatable, Sendable {
     /// The chapters the disc gets: its own, or the ones the setting for
     /// every disc makes. Names from menus saved by older versions are filled in.
     func resolvedChapters(with settings: EncodeSettings) -> [DiscChapter] {
+        if let startedChapters { return startedChapters }
         if let chapters { return DiscChapter.normalized(chapters, duration: mediaInfo.pictureDuration) }
         return settings.chapters.chapters(duration: mediaInfo.pictureDuration, menu: menu)
     }
@@ -715,7 +720,9 @@ struct SavedJob: Codable, Equatable {
         subtitleLanguageCode = job.subtitleLanguageCode
         menu = job.menu
         chapters = job.chapters
-        extras = job.extras.isEmpty ? nil : job.extras.map(SavedExtra.init)
+        var all = job.extras.map(SavedExtra.init)
+        for extra in job.offlineExtras { all.insert(extra.saved, at: min(extra.place, all.count)) }
+        extras = all.isEmpty ? nil : all
         errorMessage = status == .failed ? job.errorMessage : nil
     }
 

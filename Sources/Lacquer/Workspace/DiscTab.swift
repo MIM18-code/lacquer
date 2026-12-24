@@ -459,7 +459,7 @@ private struct ThisDiscPanel: View {
     private var chapters: some View {
         HStack(spacing: 8) {
             let count = coordinator.chapters(for: job).count
-            value(count == 0 ? "None" : mode == .m2tsOnly ? leftOff : "\(count)\(job.chapters == nil ? chapterRule : "")")
+            value(count == 0 ? "None" : mode == .m2tsOnly ? leftOff : "\(count)\(job.chapters == nil && editable ? chapterRule : "")")
             jump(editable ? "Edit…" : "Show", to: .chapters, help: "Go to the Chapters tab")
         }
     }

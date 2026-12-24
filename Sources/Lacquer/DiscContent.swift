@@ -116,6 +116,14 @@ struct SavedExtra: Codable, Equatable, Sendable {
     }
 }
 
+/// An extra on a drive that wasn't connected when the disc came back. It
+/// isn't on the disc, but it's saved with it until the drive returns.
+struct OfflineExtra: Equatable, Sendable {
+    /// Its place among all of the disc's extras.
+    var place: Int
+    var saved: SavedExtra
+}
+
 /// Everything a menu is laid out from besides its design.
 struct MenuContent: Equatable, Sendable {
     var chapters: [DiscChapter] = []

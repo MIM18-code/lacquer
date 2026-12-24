@@ -335,7 +335,7 @@ private struct TransportBar: View {
         let model: ChaptersModel
 
         var body: some View {
-            TimecodeField(time: model.timecode.string(at: clock.time), label: "Playhead timecode") { model.goToTyped($0) }
+            TimecodeField(time: model.timecode.string(at: clock.time), label: "Playhead timecode") { typed, _ in model.goToTyped(typed) }
                 .font(.system(size: 15, weight: .medium).monospacedDigit())
                 .frame(width: 98)
                 .help("Click to type a time to go to")

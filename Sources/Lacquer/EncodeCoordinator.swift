@@ -68,6 +68,11 @@ final class EncodeCoordinator: ObservableObject {
     /// Files being probed right now, so the same file added twice at once
     /// (Open With plus a drop) becomes one job.
     private var loading: Set<URL> = []
+    /// Discs with extras being read, and how many drops of them. Such a
+    /// disc doesn't start until they're in.
+    @Published private(set) var readingExtras: [UUID: Int] = [:]
+    /// What to say about extras that didn't come back with a master.
+    private var extrasNotes: [String] = []
     /// Files added while the saved queue is coming back; they're added
     /// after it, so a master already in it isn't added twice.
     private var deferredInputs: [URL] = []
@@ -175,9 +180,11 @@ final class EncodeCoordinator: ObservableObject {
         for url in files {
             if let reason = await loadInput(url) { failures.append(reason) }
         }
-        if !failures.isEmpty {
-            errorTitle = failures.count == 1 ? "This file wasn't added" : "\(failures.count) files weren't added"
-            errorMessage = failures.joined(separator: "\n\n")
+        if !failures.isEmpty || !extrasNotes.isEmpty {
+            errorTitle = failures.isEmpty ? "Some extras weren't restored"
+                : failures.count == 1 ? "This file wasn't added" : "\(failures.count) files weren't added"
+            errorMessage = (failures + extrasNotes).joined(separator: "\n\n")
+            extrasNotes = []
         }
     }
 
@@ -204,12 +211,7 @@ final class EncodeCoordinator: ObservableObject {
             }) {
                 let entry = unrestored.remove(at: index)
                 entry.apply(to: &job)
-                for extra in entry.extras ?? [] {
-                    let extraURL = URL(fileURLWithPath: extra.path)
-                    if let info = try? await MediaProbe(ffprobe: tools.ffprobe).probe(extraURL) {
-                        job.extras.append(extra.restored(with: info))
-                    }
-                }
+                extrasNotes += Self.notes(on: await restoreExtras(of: entry, to: &job, ffprobe: tools.ffprobe))
             }
             jobs.append(job)
             if selectedJobID == nil { selectedJobID = job.id }
@@ -322,6 +324,11 @@ final class EncodeCoordinator: ObservableObject {
     /// every file that couldn't be read in one alert.
     func addExtras(_ urls: [URL], to jobID: UUID) async {
         guard let tools else { return }
+        readingExtras[jobID, default: 0] += 1
+        defer {
+            let left = (readingExtras[jobID] ?? 1) - 1
+            readingExtras[jobID] = left > 0 ? left : nil
+        }
         var added: [DiscExtra] = []
         var failures: [String] = []
         for url in urls {
@@ -364,6 +371,7 @@ final class EncodeCoordinator: ObservableObject {
         var menu: MenuTemplate?
         var chapters: [DiscChapter]?
         var extras: [DiscExtra]
+        var offlineExtras: [OfflineExtra]
 
         init(_ job: EncodeJob) {
             standardOverride = job.standardOverride
@@ -373,6 +381,7 @@ final class EncodeCoordinator: ObservableObject {
             menu = job.menu
             chapters = job.chapters
             extras = job.extras
+            offlineExtras = job.offlineExtras
         }
 
         func apply(to job: inout EncodeJob) {
@@ -383,6 +392,7 @@ final class EncodeCoordinator: ObservableObject {
             job.menu = menu
             job.chapters = chapters
             job.extras = extras
+            job.offlineExtras = offlineExtras
         }
     }
 
@@ -531,8 +541,8 @@ final class EncodeCoordinator: ObservableObject {
     /// The Delete key and Remove come here. Removing can't be undone, so a
     /// disc with work in it asks first.
     func requestRemove(_ job: EncodeJob) {
-        let edits = DiscEdits(job)
-        let hasWork = job.status != .done && (edits.menu != nil || edits.chapters != nil || !edits.extras.isEmpty)
+        let untouched = EncodeJob(inputURL: job.inputURL, mediaInfo: job.mediaInfo)
+        let hasWork = job.status != .done && DiscEdits(job) != DiscEdits(untouched)
         if !hasWork || confirmRemove(job) { removeJob(job) }
     }
 
@@ -540,7 +550,7 @@ final class EncodeCoordinator: ObservableObject {
     var confirmRemove: (EncodeJob) -> Bool = { job in
         let alert = NSAlert()
         alert.messageText = "Remove “\(job.name)” from the list?"
-        alert.informativeText = "The menu, chapters and extras you set up for this disc are lost. The master stays where it is."
+        alert.informativeText = "What you set up for this disc is lost. The master stays where it is."
         alert.addButton(withTitle: "Remove").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn
@@ -665,6 +675,10 @@ final class EncodeCoordinator: ObservableObject {
         var names: [String] = []
         while !Task.isCancelled,
               let job = jobs.first(where: { $0.status == .pending }) {
+            guard readingExtras[job.id] == nil else {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                continue
+            }
             updateRunBadge()
             let ok = await run(job)
             if ok || !Task.isCancelled {
@@ -695,12 +709,14 @@ final class EncodeCoordinator: ObservableObject {
         defer { runningJobID = nil }
 
         let request = EncodeRequest(job: job, settings: settings)
+        let chapters = chapters(for: job)
         // What this disc is made from is settled now.
         dropUndo(for: jobID)
         mutateJob(id: jobID) {
             $0.status = .running
             $0.startedOutputMode = request.settings.outputMode
             $0.startedStandard = request.standard
+            $0.startedChapters = chapters
             $0.stage = .checking
             $0.progress = 0
             $0.startedAt = Date()
@@ -741,6 +757,7 @@ final class EncodeCoordinator: ObservableObject {
                 $0.status = .cancelled
                 $0.startedOutputMode = nil
                 $0.startedStandard = nil
+                $0.startedChapters = nil
                 $0.stage = .idle
                 $0.progress = 0
             }
@@ -752,6 +769,7 @@ final class EncodeCoordinator: ObservableObject {
                 $0.status = .failed
                 $0.startedOutputMode = nil
                 $0.startedStandard = nil
+                $0.startedChapters = nil
                 $0.stage = .failed
                 $0.errorMessage = message
                 $0.logURL = (error as? EncodePipeline.PipelineError)?.logURL
@@ -845,6 +863,7 @@ final class EncodeCoordinator: ObservableObject {
         var offline: [String] = []
         var missing: [String] = []
         var unreadable: [String] = []
+        var offlineExtras: [String] = []
         var lostExtras: [String] = []
         var seen: Set<String> = []
         for entry in saved {
@@ -862,15 +881,9 @@ final class EncodeCoordinator: ObservableObject {
             do {
                 var job = EncodeJob(inputURL: url, mediaInfo: try await MediaProbe(ffprobe: tools.ffprobe).probe(url))
                 entry.apply(to: &job)
-                for extra in entry.extras ?? [] {
-                    let extraURL = URL(fileURLWithPath: extra.path)
-                    guard FileManager.default.fileExists(atPath: extraURL.path),
-                          let info = try? await MediaProbe(ffprobe: tools.ffprobe).probe(extraURL) else {
-                        lostExtras.append("\(extraURL.lastPathComponent) (on \(url.lastPathComponent))")
-                        continue
-                    }
-                    job.extras.append(extra.restored(with: info))
-                }
+                let left = await restoreExtras(of: entry, to: &job, ffprobe: tools.ffprobe)
+                offlineExtras += left.offline
+                lostExtras += left.lost
                 restored.append(job)
             } catch {
                 unreadable.append(Self.unreadableMessage(for: url, error: error))
@@ -888,12 +901,7 @@ final class EncodeCoordinator: ObservableObject {
             selectedJobID = (jobs.first { $0.inputURL.path == last } ?? jobs.first)?.id
         }
         let count = offline.count + missing.count + unreadable.count
-        var lines: [String] = []
-        if !lostExtras.isEmpty {
-            lines.append((lostExtras.count == 1 ? "This extra couldn't be found and was taken off its disc: "
-                                                : "These extras couldn't be found and were taken off their discs: ")
-                         + lostExtras.joined(separator: ", ") + ".")
-        }
+        var lines = Self.notes(on: (offlineExtras, lostExtras))
         guard count > 0 || !lines.isEmpty else { return nil }
         if !offline.isEmpty {
             lines.append((offline.count == 1 ? "This master is on a drive that isn't connected: "
@@ -910,6 +918,43 @@ final class EncodeCoordinator: ObservableObject {
             : count == 1 ? "1 disc wasn't restored" : "\(count) discs weren't restored"
         return (title,
                 lines.joined(separator: "\n\n"))
+    }
+
+    /// Puts a disc's saved extras back. One on a drive that isn't connected
+    /// is kept with the disc for next time. Returns the names of those, and
+    /// of the ones that are gone.
+    private func restoreExtras(of entry: SavedJob, to job: inout EncodeJob,
+                               ffprobe: URL) async -> (offline: [String], lost: [String]) {
+        var offline: [String] = [], lost: [String] = []
+        for (place, extra) in (entry.extras ?? []).enumerated() {
+            let url = URL(fileURLWithPath: extra.path)
+            let name = "\(url.lastPathComponent) (on \(job.inputURL.lastPathComponent))"
+            if Self.isOnDisconnectedVolume(url) {
+                job.offlineExtras.append(OfflineExtra(place: place, saved: extra))
+                offline.append(name)
+            } else if let info = try? await MediaProbe(ffprobe: ffprobe).probe(url) {
+                job.extras.append(extra.restored(with: info))
+            } else {
+                lost.append(name)
+            }
+        }
+        return (offline, lost)
+    }
+
+    private static func notes(on extras: (offline: [String], lost: [String])) -> [String] {
+        var notes: [String] = []
+        if !extras.lost.isEmpty {
+            notes.append((extras.lost.count == 1 ? "This extra couldn't be found and was taken off its disc: "
+                                                 : "These extras couldn't be found and were taken off their discs: ")
+                         + extras.lost.joined(separator: ", ") + ".")
+        }
+        if !extras.offline.isEmpty {
+            let one = extras.offline.count == 1
+            notes.append((one ? "This extra is on a drive that isn't connected: " : "These extras are on a drive that isn't connected: ")
+                         + extras.offline.joined(separator: ", ")
+                         + ". Connect the drive and open Lacquer again to bring \(one ? "it" : "them") back.")
+        }
+        return notes
     }
 
     /// True for a file under /Volumes/<name> when that volume isn't

@@ -100,7 +100,7 @@ enum SubtitlePrep {
         let cues = cues(in: text)
         guard !cues.isEmpty else {
             throw EncodePipeline.PipelineError.preflight(
-                "“\(file.lastPathComponent)” has no subtitles in it that Lacquer can read. It takes SubRip files (.srt), where each line has a start and end time.")
+                "“\(file.lastPathComponent)” has no subtitles in it that Lacquer can read. It takes .srt and .vtt files, where each line has a start and end time.")
         }
         return cues
     }

@@ -55,6 +55,7 @@ Branch `feature/menu-studio`. A new window, a menu studio, a chapter editor and 
 - **Menu studio:** three more styles (Marquee, Sidebar, Poster), fonts, colors, title art, dragging with snapping inside the title-safe area, button wording, six other languages, saved designs, and Try It with an on-screen remote that follows the same navigation the disc gets.
 - **Menus on disc:** moving backgrounds with a dissolve at the loop point, menu music, extras pages, and extras that come back to the page they were started from.
 - **Chapters:** marks made while the film plays, names, a menu frame for each, and import from pasted times, Resolve EDL, Premiere CSV or the file's own chapters.
+- **Extras that aren't ready:** one on a drive that isn't connected stays with its disc, with a warning, and comes back when Lacquer is opened with the drive connected. The queue waits for extras that are still being read.
 - **CLI:** `--extra`, `--menu-template`, `--chapters-file`.
 
 **Bugs found on the way and fixed**
@@ -71,6 +72,13 @@ Branch `feature/menu-studio`. A new window, a menu studio, a chapter editor and 
 - No hardware player has played these menus. libbluray opens every page, button and extra (`Scripts/e2e_test.sh`), which is the best check available on a Mac.
 - macOS 13. The code compiles against it with no newer calls, but it has only run on macOS 26.
 - HDR and 5.1 extras in a real encode.
+- Dropping files onto the window, and VoiceOver.
+
+**Known limits**
+
+- Subtitles and a file's own chapters are timed from the start of the file. If the picture starts later than that, both are late by the difference. The 0.3.0 beta does the same.
+- The size estimate counts one menu page too many for a single extra with a short name.
+- There's no check for a disc that comes close to 999 menu pages and extras together.
 
 ## Layout
 

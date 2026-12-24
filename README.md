@@ -14,7 +14,7 @@ This page describes the code on `main`. The tabbed window, menu studio, chapter 
 - **Handles the audio layouts editors actually export.** A 5.1 stream is used as is. Six discrete mono tracks (Resolve and Premiere's usual 5.1 export) are joined into 5.1, in SMPTE order (L R C LFE Ls Rs) or film order (L C R Ls Rs LFE). Two mono tracks become stereo. A file with no audio gets a silent stereo track. Audio is AC-3: 640 kbps for 5.1, capped at 448 kbps for stereo.
 - **Fits the disc.** The video bitrate is worked out from the running time and BD-25 or BD-50, capped under the Blu-ray maximum. A title that can't fit is refused before encoding starts. One that fits at a low bitrate gets a warning.
 - **Converts color.** HDR (PQ or HLG) is tonemapped to SDR BT.709. SD sources are converted from BT.601. Interlaced sources are deinterlaced before scaling.
-- **Selectable subtitles** from an .srt file, converted to PGS bitmaps during the mux. SRTs in UTF-16 or Windows-1252 are converted to UTF-8 first.
+- **Selectable subtitles** from an .srt or .vtt file, converted to PGS bitmaps during the mux. Text in UTF-16 or Windows-1252 is converted to UTF-8 first.
 - **Chapters** for Next and Previous on the remote, and for the menu's scene pages. Every disc can follow one setting (every 5 or 10 minutes, or times you list) or have its own list, marked while the film plays in the Chapters tab.
 - **Extras.** Trailers, deleted scenes and interviews go on the same disc, each in the format that suits its own frame rate, and play from the menu.
 - **Undo** for every change to a disc. The queue, with its menus and chapters, is saved and comes back after a restart.
@@ -26,7 +26,7 @@ This page describes the code on `main`. The tabbed window, menu studio, chapter 
 
 Discs are listed on the left. The one you pick fills the rest of the window, in four tabs.
 
-- **Disc** shows how full the disc will be and what takes the room (film, extras, menu), and holds the settings for this disc and for every disc in the queue. A warning comes with a button that fixes it when there is one.
+- **Disc** shows how full the disc will be and what takes the room (film, extras, menu), and holds the settings for this disc and for every disc in the list. A warning comes with a button that fixes it when there is one.
 - **Chapters** plays the film. Press M to mark a chapter, type its name, drag its mark on the timeline, and choose the frame its menu picture uses. Chapters already in the file are read. Lists can be pasted or imported: plain timecodes, CSV, Resolve's Timeline Markers EDL, Premiere's marker export.
 - **Menu** is the menu studio, below.
 - **Extras** takes the other videos, with a name, picture and audio track for each.

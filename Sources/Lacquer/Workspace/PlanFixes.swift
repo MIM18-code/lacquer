@@ -11,6 +11,7 @@ enum PlanFix: Equatable, Identifiable {
     case showExtrasButton
     case useBDMVFolder
     case reviewExtras
+    case dropOfflineExtras
 
     var id: String { title }
 
@@ -24,6 +25,7 @@ enum PlanFix: Equatable, Identifiable {
         case .showExtrasButton: return "Show the Extras Button"
         case .useBDMVFolder: return "Switch Every Disc to a BDMV Folder"
         case .reviewExtras: return "Go to Extras"
+        case .dropOfflineExtras: return "Leave Off Missing Extras"
         }
     }
 
@@ -37,6 +39,7 @@ enum PlanFix: Equatable, Identifiable {
         case .showExtrasButton: return "Puts the Extras button back on this disc's menu"
         case .useBDMVFolder: return "Changes the output for every disc in the list"
         case .reviewExtras: return "Take some off to make room"
+        case .dropOfflineExtras: return "Takes what isn't connected off this disc for good"
         }
     }
 
@@ -50,6 +53,7 @@ enum PlanFix: Equatable, Identifiable {
         case .useSmallerAudio: return "Change Audio Bitrate"
         case .useBDMVFolder: return "Change Output"
         case .reviewExtras: return title
+        case .dropOfflineExtras: return "Remove Extras"
         }
     }
 
@@ -64,7 +68,7 @@ enum PlanFix: Equatable, Identifiable {
             .useBD50, .useSmallerAudio,
             .matchMaster(.suggested(forFrameRate: info.frameRate, interlaced: info.sourceIsInterlaced)),
             .joinMonoTracks(AudioStreamPicker.bestSource(for: info)),
-            .useBDMVFolder
+            .useBDMVFolder, .dropOfflineExtras
         ]
         if Features.discMenus { candidates += [.addMenu, .showExtrasButton] }
         if warning.level == .blocking { candidates.append(.reviewExtras) }
@@ -90,6 +94,7 @@ enum PlanFix: Equatable, Identifiable {
         case .showExtrasButton: job.menu?.includeExtras = true
         case .useBDMVFolder: settings.outputMode = .bdmvFolder
         case .reviewExtras: job.extras = []
+        case .dropOfflineExtras: job.offlineExtras = []
         }
     }
 }

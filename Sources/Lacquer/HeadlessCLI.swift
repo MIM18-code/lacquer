@@ -250,8 +250,12 @@ enum HeadlessCLI {
             return try JSONDecoder().decode([ChapterEntry].self, from: data)
                 .map { DiscChapter(time: $0.time, name: $0.name ?? "", frame: $0.frame) }
         }
-        return try ChapterImport.parse(SubtitlePrep.utf8Text(from: data) ?? "",
-                                       frameRate: info.frameRate, duration: info.pictureDuration)
+        let text = SubtitlePrep.utf8Text(from: data) ?? ""
+        let chapters = try ChapterImport.parse(text, frameRate: info.frameRate, duration: info.pictureDuration)
+        for note in try ChapterImport.read(text, frameRate: info.frameRate, duration: info.pictureDuration).notes {
+            print("chapters: \(note)")
+        }
+        return chapters
     }
 
     private static func fail(_ message: String, code: Int32 = 1) -> Int32 {

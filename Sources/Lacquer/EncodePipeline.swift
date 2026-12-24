@@ -18,6 +18,8 @@ struct EncodeRequest: Sendable {
     var chapters: [DiscChapter]?
     /// Bonus films. They need a menu to be reachable.
     var extras: [DiscExtra] = []
+    /// Names of the extras whose drive isn't connected.
+    var offlineExtras: [String] = []
 
     /// Extras that go on the disc: only a menu can reach them, and M2TS
     /// output has room for the film alone.
@@ -41,6 +43,7 @@ struct EncodeRequest: Sendable {
         self.menuTemplate = Features.discMenus ? job.menu : nil
         self.chapters = job.chapters
         self.extras = job.extras
+        self.offlineExtras = job.offlineExtras.map(\.saved.name)
     }
 
     init(input: URL, info: MediaInfo, settings: EncodeSettings,
@@ -197,6 +200,12 @@ struct EncodePlan: Equatable, Sendable {
         } else if !extras.isEmpty, let template = req.menuTemplate, !template.includeExtras {
             warnings.append(PlanWarning(level: .caution, text:
                 "The menu's Extras button is off, so viewers can't get to the extras. They still take up space on the disc.", short: "Extras can't be reached"))
+        }
+        if checksDisc, let name = req.offlineExtras.first {
+            let one = req.offlineExtras.count == 1
+            warnings.append(PlanWarning(level: .caution, text:
+                "\(one ? "The extra “\(name)” is" : "\(req.offlineExtras.count) extras are") on a drive that isn't connected, so the disc would be made without \(one ? "it" : "them"). To include \(one ? "it" : "them"), connect the drive and open Lacquer again.",
+                short: one ? "Extra not connected" : "Extras not connected"))
         }
         // A disc's own chapters can outlast its film when the master is replaced by a shorter one.
         let leftOff = (req.chapters ?? []).filter { !DiscChapter.fits($0.time, duration: info.pictureDuration) }.count

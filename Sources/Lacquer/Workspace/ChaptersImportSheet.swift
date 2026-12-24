@@ -34,7 +34,7 @@ struct ChaptersImportSheet: View {
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 8)
                 Text("Timeline starts at")
-                TimecodeField(time: start ?? reading?.start ?? "00:00:00:00", label: "Timecode the timeline starts at") { start = $0 }
+                TimecodeField(time: start ?? reading?.start ?? "00:00:00:00", label: "Timecode the timeline starts at") { typed, _ in start = typed }
                     .monospacedDigit()
                     .frame(width: 74)
                     .padding(.horizontal, 6)

@@ -18,6 +18,22 @@ struct ExtrasEditor: View {
                     .padding(.horizontal, 24)
                     .padding(.top, 18)
                 }
+                if editable, !job.offlineExtras.isEmpty {
+                    Callout(mark: .caution, text: offlineText(job.offlineExtras.map(\.saved.name))) {
+                        Button(PlanFix.dropOfflineExtras.title) { coordinator.apply(.dropOfflineExtras, to: jobID) }
+                            .help(PlanFix.dropOfflineExtras.help)
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.top, 18)
+                }
+                if coordinator.readingExtras[jobID] != nil {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Reading the new extras…").foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.top, 18)
+                }
                 if job.extras.isEmpty {
                     empty(job)
                 } else {
@@ -35,6 +51,10 @@ struct ExtrasEditor: View {
                 if isDropTargeted { DropHint(text: "Add as extras on \(job.name)") }
             }
         }
+    }
+
+    private func offlineText(_ names: [String]) -> String {
+        "Not connected: \(names.joined(separator: ", ")). Connect the drive and open Lacquer again to bring \(names.count == 1 ? "it" : "them") back."
     }
 
     private func empty(_ job: EncodeJob) -> some View {

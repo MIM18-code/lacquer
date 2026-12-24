@@ -159,4 +159,109 @@ final class DiscRunTests: XCTestCase {
         XCTAssertEqual(c.jobs[0].extras.count, 1)
         XCTAssertEqual(c.undoStack.count, 1)
     }
+
+    /// Start pressed right after a drop: the disc waits for what was dropped.
+    func testADiscWaitsForExtrasStillBeingRead() async throws {
+        let c = try coordinator()
+        c.tools = try tools(ffprobe: "sleep 2\n\(json(5))")
+        c.jobs = [film()]   // no such file, so the run fails once it starts
+        let id = c.jobs[0].id
+        let reading = Task { await c.addExtras([dir.appendingPathComponent("Trailer.mov")], to: id) }
+        try await wait("The extra is being read") { c.readingExtras[id] == 1 }
+        c.start()
+        await c.runTask?.value
+        await reading.value
+        XCTAssertEqual(c.jobs[0].extras.map(\.name), ["Trailer"])
+        XCTAssertEqual(c.jobs[0].status, .failed)
+        XCTAssertTrue(c.readingExtras.isEmpty)
+    }
+
+    /// Two discs with extras on a drive that isn't there: they go on being
+    /// saved, in their places, and the disc says what it's missing.
+    func testExtrasOnAnUnpluggedDriveAreKept() async throws {
+        let queue = dir.appendingPathComponent("queue.json")
+        let away = "/Volumes/lacquer-test-\(UUID().uuidString)"
+        func open() throws -> EncodeCoordinator {
+            let suite = "lacquer.tests.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+            let c = EncodeCoordinator(defaults: defaults, queueFile: queue, discoversTools: false)
+            c.tools = try tools(ffprobe: json(60))
+            return c
+        }
+        func extra(_ path: String, _ name: String) -> DiscExtra {
+            DiscExtra(url: URL(fileURLWithPath: path), mediaInfo: film().mediaInfo, name: name)
+        }
+        var job = film()
+        try Data().write(to: job.inputURL)
+        let here = dir.appendingPathComponent("Interview.mov")
+        try Data().write(to: here)
+        job.menu = MenuTemplate()
+        job.extras = [extra("\(away)/Teaser.mov", "Festival teaser"), extra(here.path, "Interview"), extra("\(away)/Reel.mov", "Reel")]
+        let first = try open()
+        await first.restoreQueue()
+        first.jobs = [job]
+        first.saveQueueNow()
+
+        let second = try open()
+        await second.restoreQueue()
+        XCTAssertEqual(second.jobs[0].extras.map(\.name), ["Interview"])
+        XCTAssertEqual(second.errorTitle, "Some extras weren't restored")
+        XCTAssertEqual(second.errorMessage?.contains("Connect the drive"), true, second.errorMessage ?? "")
+        let warning = try XCTUnwrap(second.plan(for: second.jobs[0]).warnings.first { $0.short == "Extras not connected" })
+        XCTAssertEqual(warning.level, .caution)
+        let saved = try JSONDecoder().decode([SavedJob].self, from: Data(contentsOf: queue))
+        XCTAssertEqual(saved[0].extras?.map(\.name), ["Festival teaser", "Interview", "Reel"])
+
+        // Left off on purpose, and back with an undo.
+        second.apply(.dropOfflineExtras, to: second.jobs[0].id)
+        XCTAssertFalse(second.plan(for: second.jobs[0]).warnings.contains { $0.short == "Extras not connected" })
+        XCTAssertEqual(SavedJob(second.jobs[0])?.extras?.map(\.name), ["Interview"])
+        second.undo()
+        XCTAssertEqual(SavedJob(second.jobs[0])?.extras?.map(\.name), ["Festival teaser", "Interview", "Reel"])
+    }
+
+    // MARK: Chapters after a start
+
+    func testAStartedDiscKeepsTheChaptersItWasMadeWith() async throws {
+        let c = try coordinator()
+        c.tools = try tools(ffprobe: "exec sleep 60")
+        var job = film()
+        job.mediaInfo.duration = 1200
+        c.jobs = [job]
+        try Data().write(to: job.inputURL)
+        c.start()
+        try await wait("The disc starts") { c.jobs[0].status == .running }
+        c.editSettings("Change Chapters") { $0.chapters.mode = .none }
+        XCTAssertEqual(c.chapters(for: c.jobs[0]).map(\.time), [0, 300, 600, 900])
+        await c.stopAndWait()
+        XCTAssertEqual(c.chapters(for: c.jobs[0]), [], "Stopped, it takes the setting again")
+    }
+
+    func testRemovingAsksWhenAnythingWasSetUp() throws {
+        let c = try coordinator()
+        var asked = 0
+        c.confirmRemove = { _ in asked += 1; return false }
+        let changes: [(EncodeCoordinator, UUID) -> Void] = [
+            { $0.setSubtitle(URL(fileURLWithPath: "/Films/Night Ferry.srt"), for: $1) },
+            { $0.setStandardOverride(.p1080_24, for: $1) },
+            { $0.setAudioSource(.silence, for: $1) },
+            { $0.setMenu(MenuTemplate(), for: $1) },
+            { $0.setChapters([], for: $1) }
+        ]
+        for (i, change) in changes.enumerated() {
+            var job = film()
+            job.audioSource = .stream(1)
+            job.mediaInfo.audioStreams = [AudioStreamInfo(ffmpegIndex: 1, codec: "aac", channels: 2, layout: "stereo")]
+            c.jobs = [job]
+            change(c, job.id)
+            c.requestRemove(c.jobs[0])
+            XCTAssertEqual(asked, i + 1)
+            XCTAssertEqual(c.jobs.count, 1)
+        }
+        c.jobs = [film()]
+        c.requestRemove(c.jobs[0])
+        XCTAssertEqual(asked, changes.count, "Nothing to lose, so nothing asked")
+        XCTAssertTrue(c.jobs.isEmpty)
+    }
 }

@@ -88,8 +88,9 @@ private struct ChapterRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 name
                 HStack(spacing: 6) {
-                    TimecodeField(time: model.timecode.string(at: chapter.time), label: "Start of \(spoken)") {
-                        model.setTime(index, to: $0)
+                    TimecodeField(time: model.timecode.string(at: chapter.time), label: "Start of \(spoken)") { typed, was in
+                        // Undo or an import can put another chapter in this row meanwhile.
+                        if was == model.timecode.string(at: chapter.time) { model.setTime(index, to: typed) }
                     }
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
@@ -187,7 +188,8 @@ private struct ChapterRow: View {
 struct TimecodeField: View {
     let time: String
     let label: String
-    let accept: (String) -> Void
+    /// Called with what was typed and the time that was there before.
+    let accept: (_ typed: String, _ was: String) -> Void
 
     @State private var draft: String?
     /// The draft before any typing. The time may have moved on since.
@@ -209,7 +211,7 @@ struct TimecodeField: View {
                     draft = time
                     untouched = time
                 } else {
-                    if let draft, draft != untouched { accept(draft) }
+                    if let draft, draft != untouched { accept(draft, untouched) }
                     draft = nil
                 }
             }
