@@ -192,6 +192,41 @@ struct HDMVMenuAuthor {
         return Navigation(objects: objects, index: index, buttonCommands: commands, neighbours: neighbours)
     }
 
+    // MARK: - Checking
+
+    /// Throws whatever `author` would, before the encode instead of after it.
+    /// Every page's graphics are built, and the background and the sound are
+    /// each made for a second.
+    func check(_ menu: DiscMenu, film: PlaylistSummary, extras: Int, workDir: URL, logger: RunLogger? = nil) async throws {
+        let nav = try Self.navigation(for: menu, film: film, extras: extras)
+        for p in menu.pages.indices {
+            try Task.checkCancellation()
+            _ = try Self.graphics(of: menu, page: p, nav: nav)
+        }
+        let maker = MenuClip(ffmpeg: ffmpeg, workDir: workDir, logger: logger)
+        let sources = MenuSourceCache(ffmpeg: ffmpeg)
+        if let sound = menu.sound {
+            _ = try await maker.decode(sound, menu: menu.pages, seconds: 1, sources: sources)
+        }
+        // Pages that share a background differ only in what's drawn over it.
+        var tried = Set<URL>()
+        for page in menu.pages {
+            guard let motion = page.motion, tried.insert(motion.source).inserted else { continue }
+            try await maker.render(page, frames: 24, name: "menu-check", sources: sources, output: ["-f", "null", "-"])
+        }
+    }
+
+    /// A page's buttons as the player draws and runs them.
+    private static func graphics(of menu: DiscMenu, page p: Int, nav: Navigation) throws -> IGDisplaySet {
+        let buttons = menu.pages[p].buttons.enumerated().map { b, button in
+            let links = nav.neighbours[p][b]
+            return IGSEncoder.Button(rect: button.rect, normal: button.normal, selected: button.selected,
+                                     activated: button.activated, up: links[0], down: links[1],
+                                     left: links[2], right: links[3], commands: nav.buttonCommands[p][b])
+        }
+        return try IGSEncoder.displaySet(buttons: buttons, defaultButton: nil)
+    }
+
     // MARK: - Authoring
 
     /// What was authored, for `Scripts/menu-check`: every page's playlist,
@@ -303,13 +338,7 @@ struct HDMVMenuAuthor {
             let units = M2TSMuxer.accessUnits(h264: try Data(contentsOf: h264))
             guard units.count == frames else { throw MenuClipError.shortClip(frames: units.count, wanted: frames) }
 
-            let buttons = page.buttons.enumerated().map { b, button in
-                let links = nav.neighbours[p][b]
-                return IGSEncoder.Button(rect: button.rect, normal: button.normal, selected: button.selected,
-                                         activated: button.activated, up: links[0], down: links[1],
-                                         left: links[2], right: links[3], commands: nav.buttonCommands[p][b])
-            }
-            let display = try IGSEncoder.displaySet(buttons: buttons, defaultButton: nil)
+            let display = try Self.graphics(of: menu, page: p, nav: nav)
             map.pages.append(MenuMap.Page(
                 playlist: number, defaultButton: page.defaultButton, paletteSize: display.paletteSize,
                 graphicsBytes: display.codedBytes,

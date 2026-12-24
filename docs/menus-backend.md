@@ -20,10 +20,10 @@ M2TS-only output ignores the menu and the extras, and the plan says so. Extras w
 
 The pipeline works in this order: check every input, render the menu, encode and mux each extra, encode the film, author the disc.
 
-- **Checks first.** The film, every extra, the subtitles and the menu's own files have to be there. The film and extras are probed again and compared with what they were when added (`EncodePipeline.encodesTheSame`). The menu's navigation is worked out once as a rehearsal, so a button that points nowhere fails here as well.
+- **Checks first.** The film, every extra, the subtitles and the menu's own files have to be there. The film and extras are probed again and compared with what they were when added (`EncodePipeline.encodesTheSame`). Once the menu is drawn, `HDMVMenuAuthor.check` rehearses writing it: navigation, every page's graphics, and a second each of the moving background and the sound. So whatever the writer would refuse, such as a button off the frame or graphics too big for a player, stops the disc before the encode and not after it.
 - **Extras before the film.** They're short, so whatever is wrong with one shows up before the hours the film takes. Failures and log sections name the extra.
 - **Muxing.** tsMuxeR writes one title per run, so each extra is muxed into a folder of its own with `--mplsOffset` and `--m2tsOffset` set to its number. `BDMVAuthor.moveTitle` then moves its clip, clip info and playlist, and their `BACKUP` copies, into the film's folder. tsMuxeR's index and movie objects for it are dropped.
-- **Numbers.** 00000 is the film, 00001 to 00999 the extras, 01000 up the menu pages.
+- **Numbers.** 00000 is the film, 00001 to 00998 the extras, 01000 up the menu pages. The film and 998 extras are 999 titles, the most a disc can have.
 - **Size.** One video bitrate covers the film and extras. Sound is counted per title, because a 5.1 extra takes more than a stereo film. The free-space check and the progress bar go by the total. A disc that still comes out over capacity gets a warning in the log.
 
 ## Why not tsMuxeR for the menus

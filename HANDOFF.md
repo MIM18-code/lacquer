@@ -62,6 +62,9 @@ Branch `feature/menu-studio`. A new window, a menu studio, a chapter editor and 
 - Picture and sound drifted apart when a source's sound starts before its picture.
 - A chapter mark could land one tick before its keyframe, so the player started on the frame before.
 - Menu stills taken from untagged HD masters were read as BT.601 and came out with shifted reds and greens.
+- Sound that leads the picture came out late when a track the disc doesn't use starts even earlier, because ffmpeg counts time from the earliest stream in the file.
+- The player's own title search started the film at the scene picked last, and sent an extra back to the button that had played it last. Titles now clear what a button asked for.
+- A menu the writer couldn't write was only refused after the encode. The menu check now rehearses all of it, graphics, background and sound, before the film starts.
 
 **Not verified**
 

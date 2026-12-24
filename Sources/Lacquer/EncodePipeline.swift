@@ -575,10 +575,10 @@ struct EncodePipeline {
             // Refuse a menu that can't be authored, or a layout the disc
             // image can't hold, now and not after the encode.
             do {
-                _ = try HDMVMenuAuthor.navigation(
-                    for: menu, film: PlaylistSummary(markCount: max(plan.chapters.count, 1),
-                                                     subtitleStreams: req.subtitle == nil ? 0 : 1, audioStreams: 1),
-                    extras: extras.count)
+                try await HDMVMenuAuthor(ffmpeg: tools.ffmpeg).check(
+                    menu, film: PlaylistSummary(markCount: max(plan.chapters.count, 1),
+                                                subtitleStreams: req.subtitle == nil ? 0 : 1, audioStreams: 1),
+                    extras: extras.count, workDir: workDir, logger: log)
                 try UDFImageWriter.checkLayout(menuPages: menu.pages.count, extras: extras.count)
             } catch {
                 throw fail("Menu check", error)
@@ -779,6 +779,7 @@ struct EncodePipeline {
             try Self.requireFile(URL(fileURLWithPath: path), name: "The menu's music")
             let tracks = try? await ProcessRunner.run(tools.ffprobe, arguments: [
                 "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0", path])
+            try Task.checkCancellation()
             if tracks?.stdout.isEmpty ?? true {
                 throw PipelineError.preflight("There's no sound to play in the menu's music file, \(path). Choose another.")
             }
