@@ -179,21 +179,9 @@ final class ExtrasTests: XCTestCase {
     }
 
     func testAMissingOrChangedExtraStopsTheDiscBeforeAnythingIsWritten() async throws {
-        guard let tools = try? ToolLocator.locate() else { throw XCTSkip("needs the bundled tools") }
-        let fm = FileManager.default
-        let dir = fm.temporaryDirectory.appendingPathComponent("extras-\(UUID())")
-        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: dir) }
-        let clip = dir.appendingPathComponent("clip.mp4")
-        try await ProcessRunner.run(tools.ffmpeg, arguments: [
-            "-y", "-f", "lavfi", "-i", "color=s=320x180:r=24:d=1", "-c:v", "libx264", clip.path])
-        let probed = try await MediaProbe(ffprobe: tools.ffprobe).probe(clip)
-
-        let out = dir.appendingPathComponent("out")
-        var settings = EncodeSettings()
-        settings.outputFolderPath = out.path
-        var r = EncodeRequest(input: clip, info: probed, settings: settings, standard: .p1080_24, audio: .silence)
-        r.menuTemplate = MenuTemplate()
+        var (tools, dir, r) = try await workshop()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let (clip, probed) = (r.input, r.info)
         var longer = probed
         longer.duration = 90
         let gone = dir.appendingPathComponent("gone.mov")
@@ -206,8 +194,70 @@ final class ExtrasTests: XCTestCase {
             } catch {
                 for word in words { XCTAssertTrue(error.localizedDescription.contains(word), error.localizedDescription) }
             }
-            XCTAssertFalse(fm.fileExists(atPath: out.path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("out").path))
         }
+    }
+
+    /// A one-second film with two extras and a menu that plays them.
+    private func workshop() async throws -> (tools: ExternalTools, dir: URL, request: EncodeRequest) {
+        guard let tools = try? ToolLocator.locate() else { throw XCTSkip("needs the bundled tools") }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("extras-\(UUID())")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let clip = dir.appendingPathComponent("clip.mp4")
+        try await ProcessRunner.run(tools.ffmpeg, arguments: [
+            "-y", "-f", "lavfi", "-i", "color=s=320x180:r=24:d=1", "-c:v", "libx264", clip.path])
+        let probed = try await MediaProbe(ffprobe: tools.ffprobe).probe(clip)
+        var settings = EncodeSettings()
+        settings.outputFolderPath = dir.appendingPathComponent("out").path
+        settings.twoPass = false
+        var r = EncodeRequest(input: clip, info: probed, settings: settings, standard: .p1080_24, audio: .silence)
+        r.menu = MenuDemo.make(title: "T", chapterTimes: [0], subtitles: false, extras: ["Trailer", "Reel"])
+        r.extras = ["Trailer", "Reel"].map { DiscExtra(url: clip, mediaInfo: probed, name: $0) }
+        return (tools, dir, r)
+    }
+
+    /// Only the log is left, and the work folder it names is gone.
+    private func assertCleanedUp(_ dir: URL, line: UInt = #line) throws {
+        let out = dir.appendingPathComponent("out")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: out.path), ["clip_BluRay.log"], line: line)
+        let log = try String(contentsOf: out.appendingPathComponent("clip_BluRay.log"), encoding: .utf8)
+        let work = try XCTUnwrap(log.split(separator: "\n").first { $0.contains("work folder") }).drop { $0 != "/" }
+        XCTAssertFalse(work.isEmpty, line: line)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: String(work)), line: line)
+    }
+
+    func testAFailingExtraIsNamedAndStopsTheDiscBeforeTheFilm() async throws {
+        var (tools, dir, r) = try await workshop()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        r.extras[1].audioSource = .stream(9)
+        let filmStarted = CancelFlag()
+        do {
+            _ = try await EncodePipeline(tools: tools, capabilities: .none).run(
+                r, onStage: { stage, _ in if stage == .encodingVideo { filmStarted.set() } }, onLog: { _ in })
+            XCTFail("encoded a track that isn't there")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.hasPrefix("Audio encode of the extra “Reel” failed"), error.localizedDescription)
+        }
+        XCTAssertFalse(filmStarted.isSet)
+        try assertCleanedUp(dir)
+    }
+
+    func testStoppingDuringAnExtraLeavesNothingBehind() async throws {
+        let (tools, dir, r) = try await workshop()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let reached = expectation(description: "second extra")
+        reached.assertForOverFulfill = false
+        let run = Task {
+            try await EncodePipeline(tools: tools, capabilities: .none).run(
+                r, onStage: { stage, _ in if stage == .encodingExtra(2, of: 2) { reached.fulfill() } }, onLog: { _ in })
+        }
+        await fulfillment(of: [reached], timeout: 300)
+        run.cancel()
+        do {
+            _ = try await run.value
+            XCTFail("finished after being stopped")
+        } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
+        try assertCleanedUp(dir)
     }
 
     // MARK: Command line

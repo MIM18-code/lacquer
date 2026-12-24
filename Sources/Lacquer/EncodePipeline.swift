@@ -793,7 +793,14 @@ struct EncodePipeline {
         case .videoFile(let path, _): try Self.requireFile(URL(fileURLWithPath: path), name: "The menu's background video")
         }
         if let art = template.look.titleArt { try Self.requireFile(URL(fileURLWithPath: art), name: "The menu's title art") }
-        if case .file(let path, _) = template.music { try Self.requireFile(URL(fileURLWithPath: path), name: "The menu's music") }
+        if case .file(let path, _) = template.music {
+            try Self.requireFile(URL(fileURLWithPath: path), name: "The menu's music")
+            let tracks = try? await ProcessRunner.run(tools.ffprobe, arguments: [
+                "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0", path])
+            if tracks?.stdout.isEmpty ?? true {
+                throw PipelineError.preflight("There's no sound to play in the menu's music file, \(path). Choose another.")
+            }
+        }
     }
 
     private func checkSource(_ url: URL, was: MediaInfo, name: String, fix: String) async throws {

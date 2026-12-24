@@ -367,6 +367,7 @@ refusals() {
     check "an extra too long for BD-25" "$(status --plan-only --menu-demo --input "$FX/short.mp4" --extra "$FX/marathon.mkv")" "1"
     check "a missing extra" "$(status --menu-demo --input "$FX/short.mp4" --extra "$FX/gone.mov=Trailer")" "1"
     check "missing menu music" "$(echo '{"music":{"file":{"path":"/nowhere/song.wav","start":0}}}' > "$FX/t.json"; status --input "$FX/short.mp4" --menu-template "$FX/t.json")" "1"
+    check "menu music with no sound in it" "$(echo "{\"music\":{\"file\":{\"path\":\"$FX/marathon.mkv\",\"start\":0}}}" > "$FX/t.json"; status --input "$FX/short.mp4" --menu-template "$FX/t.json")" "1"
     check "nothing written" "$(yes_if [ ! -e "$OUT/none" ])" "yes"
     status --plan-only --mode m2ts --menu-demo --input "$FX/short.mp4" --extra "$FX/short.mp4" > /dev/null
     check "extras left out of an M2TS, and said so" "$(yes_if has_text 'the extras are left off')" "yes"
