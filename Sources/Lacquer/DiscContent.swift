@@ -86,11 +86,22 @@ struct SavedExtra: Codable, Equatable, Sendable {
     var path: String
     var name: String
     var frame: Double?
+    /// Optional, so a queue saved by an older version still reads.
+    var audioSource: AudioSource?
 
     init(_ extra: DiscExtra) {
         path = extra.url.path
         name = extra.name
         frame = extra.frame
+        audioSource = extra.audioSource
+    }
+
+    /// The extra again, on freshly probed media info. A soundtrack the file
+    /// no longer has falls back to the best guess.
+    func restored(with info: MediaInfo) -> DiscExtra {
+        var extra = DiscExtra(url: URL(fileURLWithPath: path), mediaInfo: info, name: name, frame: frame)
+        if let audioSource, info.audioOptions.contains(where: { $0.source == audioSource }) { extra.audioSource = audioSource }
+        return extra
     }
 }
 
