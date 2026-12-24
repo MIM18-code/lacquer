@@ -47,7 +47,111 @@ final class DiscContentTests: XCTestCase {
         XCTAssertEqual(job.resolvedChapters(with: EncodeSettings()).map(\.time), [0, 150])
     }
 
+    @MainActor
+    func testEveryChapterTheListTakesReachesTheDisc() throws {
+        for rate in [24_000 / 1001.0, 24, 25, 30_000 / 1001.0, 50, 60_000 / 1001.0] {
+            for duration in [60.0, 60.02, 59.96, 61.37] {
+                var job = film()
+                job.mediaInfo.duration = duration
+                job.mediaInfo.frameRate = rate
+                let c = try coordinator([job])
+                let marks = ChapterMarks(job.mediaInfo)
+                // As late as a mark can be dragged, and as late as one can be typed.
+                let list = marks.dragged(1, to: 1000, in: [DiscChapter(time: 0), DiscChapter(time: 30)])
+                c.setChapters(list, for: job.id)
+                XCTAssertEqual(c.chapters(for: c.jobs[0]), list, "\(rate) \(duration)")
+                XCTAssertEqual(c.plan(for: c.jobs[0]).chapters.count, 2, "\(rate) \(duration)")
+                for frame in Int(duration * rate) - 40...Int(duration * rate) {
+                    guard let typed = try? marks.setting(1, toFrame: frame, in: list) else { continue }
+                    c.setChapters(typed.list, for: job.id)
+                    XCTAssertEqual(c.chapters(for: c.jobs[0]), typed.list, "\(rate) \(duration) \(frame)")
+                    XCTAssertEqual(c.plan(for: c.jobs[0]).chapters.count, 2, "\(rate) \(duration) \(frame)")
+                }
+                // And as close to another as one can be typed.
+                for frame in Int(30 * rate) - 40...Int(30 * rate) + 40 {
+                    guard let added = try? marks.adding(at: marks.timecode.seconds(ofFrame: frame), to: [DiscChapter(time: 0), DiscChapter(time: marks.timecode.snapped(30))])
+                    else { continue }
+                    c.setChapters(added.list, for: job.id)
+                    XCTAssertEqual(c.chapters(for: c.jobs[0]).count, added.list.count, "\(rate) \(frame)")
+                }
+            }
+        }
+    }
+
+    func testAnEveryDiscTimeTooNearTheEndShowsNowhere() {
+        let job = film(duration: 60)
+        var settings = EncodeSettings()
+        settings.chapters.mode = .custom
+        settings.chapters.customText = "0:00.2, 0:30, 0:59.8"
+        XCTAssertEqual(job.resolvedChapters(with: settings).map(\.time), [0, 30])
+        XCTAssertEqual(EncodePlan.make(EncodeRequest(job: job, settings: settings), capabilities: .none).chapterTimes, [0, 30])
+    }
+
+    func testAChapterLeftOffTheDiscIsMentioned() throws {
+        // The master was exported again, shorter.
+        var job = film(duration: 200)
+        job.chapters = [DiscChapter(time: 0), DiscChapter(time: 150), DiscChapter(time: 199.8), DiscChapter(time: 400)]
+        var settings = EncodeSettings()
+        func warning() -> PlanWarning? {
+            EncodePlan.make(EncodeRequest(job: job, settings: settings), capabilities: .none).warnings.first { $0.short == "Chapters left off" }
+        }
+        XCTAssertEqual(warning()?.level, .caution)
+        XCTAssertEqual(warning()?.text, "2 chapters fall in the last half second of the film or after it, so they're left off.")
+        job.chapters?.removeLast()
+        XCTAssertEqual(warning()?.text, "1 chapter falls in the last half second of the film or after it, so it's left off.")
+        settings.outputMode = .m2tsOnly   // holds none at all, and says that
+        XCTAssertNil(warning())
+        settings.outputMode = .iso
+        job.chapters?.removeLast()
+        XCTAssertNil(warning())
+    }
+
     // MARK: Older queues
+
+    /// The queue 0.3.0 writes for a film whose scenes were named.
+    private let queueFrom030 = """
+        [{"inputPath":"/Films/Night Ferry.mov","audioSource":{"stream":{"_0":1}},"subtitleLanguageCode":"eng","status":"pending",
+          "menu":{"title":"Night Ferry","subtitle":"","background":{"filmFrame":{"seconds":250}},"style":"titleCard",
+                  "includeScenes":true,"includeSubtitles":true,"scenePages":{"columns":3,"rows":2,"showTimes":true},
+                  "sceneNames":["Harbor","","Storm"]}}]
+        """
+
+    @MainActor
+    func testSceneNamesFrom030BelongToTheChaptersOnceEdited() throws {
+        var job = film(duration: 1300)   // 0:00, 5:00, 10:00, 15:00, 20:00
+        try JSONDecoder().decode([SavedJob].self, from: Data(queueFrom030.utf8))[0].apply(to: &job)
+        let c = try coordinator([job])
+        /// What the menu's scene buttons say.
+        func tiles() -> [String] {
+            let content = c.menuContent(for: c.jobs[0])
+            return content.chapters.indices.map { c.jobs[0].menu!.sceneName($0, in: content.chapters) }
+        }
+        func names() -> [String] { c.chapters(for: c.jobs[0]).map(\.name) }
+        XCTAssertEqual(names(), ["Harbor", "", "Storm", "", ""])
+        XCTAssertEqual(tiles(), ["Harbor", "Scene 2", "Storm", "Scene 4", "Scene 5"])
+        XCTAssertEqual(c.plan(for: c.jobs[0]).chapters.map(\.name), names())
+
+        // A name taken off, and a chapter put in before the last named one.
+        var list = c.chapters(for: c.jobs[0])
+        list[0].name = ""
+        list.insert(DiscChapter(time: 450), at: 2)
+        c.setChapters(list, for: job.id)
+        XCTAssertEqual(names(), ["", "", "", "Storm", "", ""])
+        XCTAssertEqual(tiles(), ["Scene 1", "Scene 2", "Scene 3", "Storm", "Scene 5", "Scene 6"])
+
+        // A list with no names in it, as Fill makes.
+        c.setChapters([DiscChapter(time: 0), DiscChapter(time: 600)], for: job.id)
+        XCTAssertEqual(tiles(), ["Scene 1", "Scene 2"])
+    }
+
+    func testSceneNamesInAMenuFileNameTheChaptersTheSettingMakes() throws {
+        // --menu-template on the command line, where no disc has filled the names in.
+        var request = EncodeRequest(input: URL(fileURLWithPath: "/a.mov"), info: info(duration: 1000), settings: EncodeSettings(),
+                                    standard: .p1080_24, audio: .stream(1))
+        request.menuTemplate = MenuTemplate()
+        request.menuTemplate?.sceneNames = ["Harbor", "", "Storm"]
+        XCTAssertEqual(EncodePlan.make(request, capabilities: .none).chapters.map(\.name), ["Harbor", "", "Storm", ""])
+    }
 
     func testMenuSavedByAnOlderVersionStillReads() throws {
         let old = """
@@ -274,6 +378,84 @@ final class DiscContentTests: XCTestCase {
         c.setMenu(MenuTemplate(), for: b)
         c.removeJob(c.jobs[1])
         XCTAssertTrue(c.undoStack.allSatisfy { $0.jobID == a })
+    }
+
+    @MainActor
+    func testSettingsEveryDiscSharesUndoToo() throws {
+        let c = try coordinator([film()])
+        let id = c.jobs[0].id
+        c.setSubtitleLanguage("fre", for: id)
+        c.tab = .menu
+        c.editSettings("Change Size") { $0.discSize = .bd50 }
+        c.editSettings("Change Size") { $0.discSize = .bd50 }   // no change, no step
+        c.editSettings("Change Output") { $0.outputMode = .iso }
+        XCTAssertEqual(c.undoStack.map(\.name), ["Change Subtitle Language", "Change Size", "Change Output"])
+
+        c.undo()
+        XCTAssertEqual(c.settings.outputMode, .bdmvFolder)
+        XCTAssertEqual(c.settings.discSize, .bd50)
+        XCTAssertEqual(c.tab, .disc)   // where that setting is
+        c.undo()
+        XCTAssertEqual(c.settings.discSize, .bd25)
+        XCTAssertEqual(EncodeSettings.load(from: c.defaults), c.settings)
+        c.undo()
+        XCTAssertEqual(c.jobs[0].subtitleLanguageCode, "eng")
+        c.redo(); c.redo(); c.redo()
+        XCTAssertEqual(c.settings.discSize, .bd50)
+        XCTAssertEqual(c.settings.outputMode, .iso)
+        XCTAssertEqual(EncodeSettings.load(from: c.defaults), c.settings)
+        XCTAssertFalse(c.canRedo)
+    }
+
+    @MainActor
+    func testTypingAnEveryDiscSettingUndoesAsOneStep() throws {
+        let c = try coordinator([film(), film("B.mov")])
+        var clock = Date(timeIntervalSince1970: 1000)
+        c.now = { clock }
+        func type(_ text: String) {
+            clock += 0.3
+            c.editSettings("Change Chapter Times", merging: "chapter-times") { $0.chapters.customText = text }
+        }
+        ["5", "5:", "5:0", "5:00"].forEach(type)
+        XCTAssertEqual(c.undoStack.count, 1)
+        c.undo()
+        XCTAssertEqual(c.settings.chapters.customText, "")
+        c.redo()
+        XCTAssertEqual(c.settings.chapters.customText, "5:00")
+        type("5:00,")   // typing after a redo starts a new step
+        XCTAssertEqual(c.undoStack.count, 2)
+        clock += 5
+        type("5:00, 9")
+        XCTAssertEqual(c.undoStack.count, 3)
+        // A change to a disc in between keeps the steps apart.
+        c.setSubtitleLanguage("fre", for: c.jobs[0].id)
+        type("5:00, 9:")
+        XCTAssertEqual(c.undoStack.count, 5)
+        // Typed and deleted again: nothing to undo.
+        type("5:00, 9:0"); type("5:00, 9")
+        XCTAssertEqual(c.undoStack.count, 4)
+    }
+
+    @MainActor
+    func testSharedSettingsUndoWhileADiscEncodes() throws {
+        let c = try coordinator([film("A.mov"), film("B.mov")])
+        c.editSettings("Change Output") { $0.outputMode = .iso }
+        c.editSettings("Change Format") { $0.videoStandard = .p720_24 }
+        c.jobs[0].status = .running
+        c.jobs[0].startedOutputMode = .iso
+        c.jobs[0].startedStandard = .p720_24
+        XCTAssertTrue(c.canUndo)
+        c.undo(); c.undo()
+        XCTAssertEqual(c.settings.outputMode, .bdmvFolder)
+        // The disc encoding now shows what it's being made with; the next one follows.
+        XCTAssertEqual(c.jobs[0].standard(with: c.settings), .p720_24)
+        XCTAssertEqual(c.jobs[1].standard(with: c.settings), .p1080_24)
+        c.redo()
+        XCTAssertEqual(c.settings.outputMode, .iso)
+        // Removing a disc leaves these steps alone.
+        c.removeJob(c.jobs[1])
+        XCTAssertTrue(c.canUndo)
+        XCTAssertTrue(c.canRedo)
     }
 
     // MARK: List

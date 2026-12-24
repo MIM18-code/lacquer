@@ -287,6 +287,14 @@ struct ChaptersConfig: Equatable, Codable, Sendable {
         }
     }
 
+    /// The chapters those times make on a disc. A menu saved by an older
+    /// version names its own scenes, so they take their names from it.
+    func chapters(duration: Double, menu: MenuTemplate?) -> [DiscChapter] {
+        DiscChapter.normalized(chapterTimes(duration: duration).enumerated().map { i, time in
+            DiscChapter(time: time, name: menu?.legacySceneName(i) ?? "")
+        }, duration: duration)
+    }
+
     private func autoChapters(interval: Double, duration: Double) -> [Double] {
         guard duration > 0 else { return [] }
         var times: [Double] = [0]
@@ -657,9 +665,7 @@ struct EncodeJob: Identifiable, Equatable, Sendable {
     /// every disc makes. Names from menus saved by older versions are filled in.
     func resolvedChapters(with settings: EncodeSettings) -> [DiscChapter] {
         if let chapters { return DiscChapter.normalized(chapters, duration: mediaInfo.pictureDuration) }
-        return settings.chapters.chapterTimes(duration: mediaInfo.pictureDuration).enumerated().map { i, time in
-            DiscChapter(time: time, name: menu?.legacySceneName(i) ?? "")
-        }
+        return settings.chapters.chapters(duration: mediaInfo.pictureDuration, menu: menu)
     }
 
     func standard(with settings: EncodeSettings) -> VideoStandard {

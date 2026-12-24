@@ -260,13 +260,15 @@ enum ChapterImport {
             }
         }
 
-        let inside = entries.filter { $0.time > -0.001 && $0.time < duration - 0.001 }
-        let before = entries.filter { $0.time <= -0.001 }.count, past = entries.count - inside.count - before
+        let before = entries.filter { $0.time <= -0.001 }.count, past = entries.filter { $0.time >= duration - 0.001 }.count
+        let inside = entries.filter { $0.time > -0.001 && DiscChapter.fits(max(0, $0.time), duration: duration) }
+        let atEnd = entries.count - inside.count - before - past
         if before > 0 { reading.notes.append("Left out \(before) before the start of the film.") }
+        if atEnd > 0 { reading.notes.append("Left out \(atEnd) in the last half second of the film.") }
         if past > 0 { reading.notes.append("Left out \(past) past the end of the film, \(formatDuration(duration)).") }
         var close = 0
         for (entry, time) in inside {
-            if let last = reading.chapters.last, time - last.time < ChapterMarks.gap {
+            if let last = reading.chapters.last, !DiscChapter.isGap(time - last.time) {
                 close += 1
                 if last.name.isEmpty { reading.chapters[reading.chapters.count - 1].name = entry.name }
             } else {

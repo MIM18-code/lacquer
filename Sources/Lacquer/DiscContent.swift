@@ -17,21 +17,32 @@ struct DiscChapter: Codable, Equatable, Sendable {
     /// Longest name kept; the menu tile shortens what doesn't fit.
     static let maxNameLength = 60
 
+    /// Closest a chapter can be to the next one or to the end of the film.
+    /// Closer marks would land on the same second-long GOP, and nothing
+    /// plays after one at the very end.
+    static let gap = 0.5
+
+    /// Whether `seconds` between two marks is enough. Marks sit on frames,
+    /// so half a second can come out a rounding error short.
+    static func isGap(_ seconds: Double) -> Bool { seconds > gap - 0.001 }
+
+    /// Whether a disc can have a chapter at `time`.
+    static func fits(_ time: Double, duration: Double) -> Bool { time == 0 || isGap(duration - time) }
+
     /// In time order, inside the film, one per time, starting at 0: what a
     /// disc playlist needs. An empty list stays empty (no chapters).
     static func normalized(_ chapters: [DiscChapter], duration: Double) -> [DiscChapter] {
         var kept = chapters
-            .filter { $0.time.isFinite && $0.time >= 0 && $0.time < max(duration, 0.001) }
+            .filter { $0.time.isFinite && $0.time >= 0 && fits($0.time, duration: duration) }
             .sorted { $0.time < $1.time }
         guard !kept.isEmpty else { return [] }
         if kept[0].time > 0 {
             // Players start the film at the first mark, so there has to be one at 0.
-            if kept[0].time < 0.5 { kept[0].time = 0 } else { kept.insert(DiscChapter(time: 0), at: 0) }
+            if !isGap(kept[0].time) { kept[0].time = 0 } else { kept.insert(DiscChapter(time: 0), at: 0) }
         }
         var result: [DiscChapter] = []
         for c in kept {
-            // Marks closer than half a second would land on the same second-long GOP.
-            if let last = result.last, c.time - last.time < 0.5 {
+            if let last = result.last, !isGap(c.time - last.time) {
                 if last.name.isEmpty { result[result.count - 1].name = c.name }
                 if last.frame == nil { result[result.count - 1].frame = c.frame }
                 continue

@@ -257,6 +257,12 @@ final class ChapterImportTests: XCTestCase {
         XCTAssertEqual(r.notes, ["Left out 1 past the end of the film, 2:00:00.", "Left out 1 less than half a second after another."])
     }
 
+    func testAChapterTooCloseToTheEndIsLeftOutAndSaysSo() throws {
+        let r = try ChapterImport.read("0:00 A\n0:30 B\n0:59.5 C\n0:59.7 D\n1:10 E", frameRate: 24, duration: 60)
+        XCTAssertEqual(r.chapters.map(\.name), ["A", "B", "C"])
+        XCTAssertEqual(r.notes, ["Left out 1 in the last half second of the film.", "Left out 1 past the end of the film, 0:01:00."])
+    }
+
     // MARK: Encodings
 
     func testFilesInOtherEncodings() throws {

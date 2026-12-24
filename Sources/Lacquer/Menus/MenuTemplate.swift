@@ -78,9 +78,7 @@ struct MenuTemplate: Codable, Equatable, Sendable {
     func sceneName(_ chapter: Int, in chapters: [DiscChapter]) -> String {
         let own = chapters.indices.contains(chapter)
             ? chapters[chapter].name.trimmingCharacters(in: .whitespacesAndNewlines) : ""
-        if !own.isEmpty { return own }
-        let legacy = legacySceneName(chapter)
-        return legacy.isEmpty ? "\(labels.text(.scene)) \(chapter + 1)" : legacy
+        return own.isEmpty ? "\(labels.text(.scene)) \(chapter + 1)" : own
     }
 
     /// A starting template for a film: the file name as the title and a
