@@ -1,5 +1,11 @@
 import SwiftUI
 
+private extension Color {
+    /// The accent as it is in dark mode, whatever the window's: a menu's
+    /// picture is dark either way.
+    static let markOnPicture = Color(red: 0.88, green: 0.28, blue: 0.28)
+}
+
 /// The menu page as a TV shows it, and where it's worked on: click the
 /// title or the buttons, drag them, type on the picture, or use it like a
 /// player with a remote.
@@ -175,7 +181,7 @@ struct StudioPreview: View {
         ForEach(model.drag?.move.guides ?? [], id: \.self) { guide in
             let vertical = guide.axis == .vertical
             Rectangle()
-                .fill(LacquerStyle.lacquerBright)
+                .fill(Color.markOnPicture)
                 .frame(width: vertical ? 1 : MenuGeometry.size.width * scale,
                        height: vertical ? MenuGeometry.size.height * scale : 1)
                 .offset(x: vertical ? guide.position * scale : 0, y: vertical ? 0 : guide.position * scale)
@@ -291,7 +297,7 @@ private struct GroupHandle: View {
                 if isSelected {
                     // A dark line under the red keeps it visible on any picture.
                     Rectangle().strokeBorder(Color.black.opacity(0.5), lineWidth: 3.5)
-                    Rectangle().strokeBorder(LacquerStyle.lacquerBright, lineWidth: 1.5).padding(1)
+                    Rectangle().strokeBorder(Color.markOnPicture, lineWidth: 1.5).padding(1)
                 } else if isHovered {
                     Rectangle().strokeBorder(Color.white.opacity(0.8), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                 }
@@ -336,7 +342,7 @@ private struct PictureTextField: View {
                 .padding(.vertical, 3)
                 .frame(width: line.width * scale + 12, alignment: Alignment(horizontal: alignment == .center ? .center : alignment == .trailing ? .trailing : .leading, vertical: .center))
                 .background(Color.black.opacity(0.85))
-                .overlay(Rectangle().strokeBorder(LacquerStyle.lacquerBright, lineWidth: 1.5))
+                .overlay(Rectangle().strokeBorder(Color.markOnPicture, lineWidth: 1.5))
                 .environment(\.colorScheme, .dark)
                 .offset(x: line.x * scale - 6, y: line.bounds.minY * scale - 3)
                 .onAppear {

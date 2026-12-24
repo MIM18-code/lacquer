@@ -285,6 +285,15 @@ final class MenuStudioTests: XCTestCase {
         XCTAssertLessThanOrEqual(model.bounds(of: .title)!.maxX, safe.maxX + 0.5)
         XCTAssertNotNil(model.endDrag())
         XCTAssertNil(model.drag)
+        // Esc puts it back, though the mouse is still down and moving.
+        let settled = model.bounds(of: .title)
+        model.drag(.title, by: CGSize(width: 50, height: 0), snap: 0)
+        model.cancelDrag()
+        model.drag(.title, by: CGSize(width: 60, height: 0), snap: 0)
+        XCTAssertNil(model.endDrag())
+        XCTAssertEqual(model.bounds(of: .title), settled)
+        model.drag(.title, by: CGSize(width: -40, height: 0), snap: 0)
+        XCTAssertNotNil(model.endDrag())
         // Only the main page has anything to drag.
         model.open(page: 1)
         model.drag(.title, by: CGSize(width: 10, height: 0), snap: 0)

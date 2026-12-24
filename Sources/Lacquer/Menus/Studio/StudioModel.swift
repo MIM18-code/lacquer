@@ -76,6 +76,7 @@ final class StudioModel: ObservableObject {
     /// The last key that failed, so it isn't tried over and over.
     private var failed: MenuPageKey?
     private var checkedFiles: [MenuFile] = []
+    private var ignoresDrag = false
     /// Full-size pages, so going back to one is instant.
     private var recent: [DrawnPage] = []
     private let recentLimit = 5
@@ -280,7 +281,7 @@ final class StudioModel: ObservableObject {
 
     /// `translation` in frame pixels from where the drag began.
     func drag(_ group: MenuGroup, by translation: CGSize, snap: CGFloat) {
-        guard let inputs, pageIndex == 0 else { return }
+        guard let inputs, pageIndex == 0, !ignoresDrag else { return }
         if drag?.group != group {
             guard let rect = currentPage?.bounds(of: group) else { return }
             let offset = inputs.template.placement[group]
@@ -299,6 +300,7 @@ final class StudioModel: ObservableObject {
 
     /// Ends the drag and returns the placement to store.
     func endDrag() -> MenuPlacement? {
+        ignoresDrag = false
         guard let current = effectiveInputs, drag != nil else { return nil }
         let settled = settledPlacement(current.template)
         // Taken on here too, so nothing draws the old place in the moment
@@ -312,8 +314,10 @@ final class StudioModel: ObservableObject {
         return settled
     }
 
+    /// Puts the group back, and leaves it there until the mouse comes up.
     func cancelDrag() {
         drag = nil
+        ignoresDrag = true
         drawNext()
     }
 
