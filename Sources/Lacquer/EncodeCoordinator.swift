@@ -294,13 +294,20 @@ final class EncodeCoordinator: ObservableObject {
     }
 
     /// Puts a saved design on several discs. A disc without a menu gets one.
-    func applyDesign(_ design: MenuDesign, to jobIDs: [UUID]) {
+    /// Undoes as one step. Returns how many discs changed.
+    @discardableResult
+    func applyDesign(_ design: MenuDesign, to jobIDs: [UUID], action: String? = nil) -> Int {
+        let group = UUID()
+        var changed = 0
         for id in jobIDs {
-            edit(id, "Apply \(design.name)") {
+            let before = jobs.first { $0.id == id }?.menu
+            edit(id, action ?? "Apply \(design.name)", group: group) {
                 let base = $0.menu ?? .suggested(forFilm: $0.inputURL, duration: $0.mediaInfo.duration)
                 $0.menu = design.applied(to: base)
             }
+            if jobs.first(where: { $0.id == id })?.menu != before { changed += 1 }
         }
+        return changed
     }
 
     // MARK: - Extras
@@ -375,6 +382,9 @@ final class EncodeCoordinator: ObservableObject {
         var after: DiscEdits
         var key: String?
         var time: Date
+        /// Steps made together, such as one design put on several discs,
+        /// undo together.
+        var group: UUID?
     }
 
     static let undoLimit = 200
@@ -383,7 +393,8 @@ final class EncodeCoordinator: ObservableObject {
 
     /// Every change to a disc goes through here, so all of them can be
     /// undone. A no-op while the disc is encoding or done.
-    func edit(_ id: UUID, _ name: String, merging key: String? = nil, _ change: (inout EncodeJob) -> Void) {
+    func edit(_ id: UUID, _ name: String, merging key: String? = nil, group: UUID? = nil,
+              _ change: (inout EncodeJob) -> Void) {
         guard let index = jobs.firstIndex(where: { $0.id == id }), jobs[index].status.isEditable else { return }
         let before = DiscEdits(jobs[index])
         var job = jobs[index]
@@ -401,7 +412,8 @@ final class EncodeCoordinator: ObservableObject {
             if last.before == after { undoStack.removeLast() }
             return
         }
-        undoStack.append(UndoStep(jobID: id, name: name, before: before, after: after, key: key, time: time))
+        undoStack.append(UndoStep(jobID: id, name: name, before: before, after: after, key: key, time: time,
+                                  group: group))
         if undoStack.count > Self.undoLimit { undoStack.removeFirst(undoStack.count - Self.undoLimit) }
     }
 
@@ -409,24 +421,43 @@ final class EncodeCoordinator: ObservableObject {
         jobs.first { $0.id == id }?.status.isEditable ?? false
     }
 
-    var canUndo: Bool { undoStack.last.map { isEditable($0.jobID) } ?? false }
-    var canRedo: Bool { redoStack.last.map { isEditable($0.jobID) } ?? false }
+    var canUndo: Bool { Self.lastSteps(undoStack).contains { isEditable($0.jobID) } }
+    var canRedo: Bool { Self.lastSteps(redoStack).contains { isEditable($0.jobID) } }
+
+    /// The newest step and the others made with it, newest first.
+    private static func lastSteps(_ stack: [UndoStep]) -> [UndoStep] {
+        guard let last = stack.last else { return [] }
+        guard let group = last.group else { return [last] }
+        return Array(stack.reversed().prefix { $0.group == group })
+    }
 
     func undo() {
-        guard canUndo, let step = undoStack.popLast() else { return }
-        mutateJob(id: step.jobID) { step.before.apply(to: &$0) }
-        redoStack.append(step)
-        selectedJobID = step.jobID
+        guard canUndo else { return }
+        let steps = Self.lastSteps(undoStack)
+        undoStack.removeLast(steps.count)
+        // A disc of the group that has started encoding keeps what it has.
+        for step in steps where isEditable(step.jobID) { mutateJob(id: step.jobID) { step.before.apply(to: &$0) } }
+        redoStack += steps
+        select(oneOf: steps)
     }
 
     func redo() {
-        guard canRedo, let step = redoStack.popLast() else { return }
-        mutateJob(id: step.jobID) { step.after.apply(to: &$0) }
+        guard canRedo else { return }
+        let steps = Self.lastSteps(redoStack)
+        redoStack.removeLast(steps.count)
+        for step in steps where isEditable(step.jobID) { mutateJob(id: step.jobID) { step.after.apply(to: &$0) } }
         // Typing after a redo starts a new step.
-        var done = step
-        done.key = nil
-        undoStack.append(done)
-        selectedJobID = step.jobID
+        undoStack += steps.map {
+            var done = $0
+            done.key = nil
+            return done
+        }
+        select(oneOf: steps)
+    }
+
+    /// Shows a disc the undo changed, staying put when the one shown is among them.
+    private func select(oneOf steps: [UndoStep]) {
+        if !steps.contains(where: { $0.jobID == selectedJobID }) { selectedJobID = steps.first?.jobID }
     }
 
     private func dropUndo(for id: UUID) {
