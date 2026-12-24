@@ -116,15 +116,16 @@ final class EncodeCoordinator: ObservableObject {
         do {
             let found = try ToolLocator.locate()
             tools = found
-            Task {
-                let caps = await ToolLocator.capabilities(ffmpeg: found.ffmpeg)
-                self.capabilities = caps
-            }
             if !didRestoreQueue {
                 didRestoreQueue = true
                 // Set here, not in the task, so Start and adds wait from now.
                 isRestoring = true
-                Task { await restoreQueue() }
+                Task {
+                    // Before any disc: whether HDR can be converted decides how
+                    // its pictures look, and those are kept.
+                    capabilities = await ToolLocator.capabilities(ffmpeg: found.ffmpeg)
+                    await restoreQueue()
+                }
             }
         } catch {
             tools = nil
@@ -515,7 +516,8 @@ final class EncodeCoordinator: ObservableObject {
     // MARK: - Queue management
 
     func removeJob(_ job: EncodeJob) {
-        guard job.status != .running, let index = jobs.firstIndex(where: { $0.id == job.id }) else { return }
+        // As it is now: it may have started while Remove was asking.
+        guard let index = jobs.firstIndex(where: { $0.id == job.id }), jobs[index].status != .running else { return }
         // The row that takes its place, or the one before it at the end.
         if selectedJobID == job.id {
             let next = index + 1 < jobs.count ? index + 1 : index - 1
@@ -558,8 +560,6 @@ final class EncodeCoordinator: ObservableObject {
         mutateJob(id: job.id) {
             guard $0.status.canRetry else { return }
             $0.status = .pending
-            $0.startedOutputMode = nil
-            $0.startedStandard = nil
             $0.stage = .idle
             $0.progress = 0
             $0.errorMessage = nil
@@ -739,6 +739,8 @@ final class EncodeCoordinator: ObservableObject {
             appendLog("  ■ stopped")
             mutateJob(id: jobID) {
                 $0.status = .cancelled
+                $0.startedOutputMode = nil
+                $0.startedStandard = nil
                 $0.stage = .idle
                 $0.progress = 0
             }
@@ -748,6 +750,8 @@ final class EncodeCoordinator: ObservableObject {
             appendLog("  ✗ \(message)")
             mutateJob(id: jobID) {
                 $0.status = .failed
+                $0.startedOutputMode = nil
+                $0.startedStandard = nil
                 $0.stage = .failed
                 $0.errorMessage = message
                 $0.logURL = (error as? EncodePipeline.PipelineError)?.logURL

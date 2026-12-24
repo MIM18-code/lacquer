@@ -636,8 +636,9 @@ struct EncodeJob: Identifiable, Equatable, Sendable {
     var progress: Double = 0
     var startedAt: Date?
     var errorMessage: String?
-    /// The output kind the job was started with. Pending jobs follow the
-    /// sidebar; once a job starts, this is what it actually writes.
+    /// The output kind the job was started with: what a running or finished
+    /// disc really is. nil on one that can still change (waiting, failed or
+    /// stopped), which follows the settings.
     var startedOutputMode: OutputMode?
     /// The video standard the job was started with, for the same reason.
     var startedStandard: VideoStandard?
