@@ -17,15 +17,22 @@ import UniformTypeIdentifiers
 ///   playlist (01000 + p) in a loop. The page's IG composition names no
 ///   default button, so the player uses that stored selection, and a loop
 ///   restart keeps whatever the viewer had selected.
-/// - First Playback and Top Menu both run the first page's object.
-/// - Buttons set GPR0/GPR2 and jump to title 1, or jump to another page's
-///   object. Button commands can't change playlists themselves.
+/// - Movie object 1 + pages + n is extra n (title 2 + n). It plays playlist
+///   00001 + n, then shows the page it was started from again, on the button
+///   that started it. GPR3 says which button that was: the k-th of the
+///   extra's buttons, counted from 1 through the pages in order. Anything
+///   else (the player's own title search) goes to the first page.
+/// - First Playback and Top Menu both run the first page's object, also
+///   while an extra plays.
+/// - Buttons set GPR0/GPR2/GPR3 and jump to a title, or jump to another
+///   page's object. Button commands can't change playlists themselves.
 struct HDMVMenuAuthor {
     let ffmpeg: URL
 
     static let filmPlaylist = 0
     static let chapterRegister = 0
     static let subtitleRegister = 2
+    static let callerRegister = 3
     /// 1080p23.976: every BD player supports it, whatever the film's format.
     static let menuFrameRate = M2TSMuxer.FrameRate(numerator: 24000, denominator: 1001)
     static let menuLanguage = "eng"
@@ -35,6 +42,9 @@ struct HDMVMenuAuthor {
     /// 45 kHz times far from overflow.
     static let maxLoopSeconds: Double = 600
 
+    /// Extras take the numbers between the film and the menu pages.
+    static let maxExtras = 999
+    static func extraPlaylist(_ extra: Int) -> Int { 1 + extra }
     static func menuPlaylist(page: Int) -> Int { 1000 + page }
     static func menuObject(page: Int) -> Int { 1 + page }
     static func clipName(_ number: Int) -> String { String(format: "%05d", number) }
@@ -62,7 +72,17 @@ struct HDMVMenuAuthor {
         var neighbours: [[[Int]]]
     }
 
-    static func navigation(for menu: DiscMenu, film: PlaylistSummary) throws -> Navigation {
+    /// Shows a page with `button` selected, over and over unless the menu is
+    /// a still. `line` is where the commands sit in their movie object.
+    private static func show(page: Int, button: Int, loops: Bool, at line: Int = 0) -> [NavCommand] {
+        [.setButtonPage(button: button, page: 0), .playPlaylist(menuPlaylist(page: page))]
+            + (loops ? [.goto(line + 1)] : [])
+    }
+
+    static func navigation(for menu: DiscMenu, film: PlaylistSummary, extras: Int = 0) throws -> Navigation {
+        guard (0...maxExtras).contains(extras) else {
+            throw MenuError.invalid("the disc has \(extras) extras, and \(maxExtras) is the most")
+        }
         guard !menu.pages.isEmpty else { throw MenuError.invalid("it has no pages") }
         guard menu.pages.count <= 1000 else { throw MenuError.invalid("it has more than 1000 pages") }
         // loopSeconds <= 0 means a still menu; anything else must be a
@@ -74,6 +94,9 @@ struct HDMVMenuAuthor {
             throw MenuError.invalid("first page \(menu.firstPage + 1) doesn't exist")
         }
         let first = menuObject(page: menu.firstPage)
+        let loops = menu.loopSeconds > 0
+        /// [extra] → the buttons that play it.
+        var callers = [[(page: Int, button: Int)]](repeating: [], count: extras)
 
         var film0: [NavCommand] = []
         if film.subtitleStreams > 0 {
@@ -97,10 +120,7 @@ struct HDMVMenuAuthor {
             guard page.buttons.indices.contains(page.defaultButton) else {
                 throw MenuError.invalid("page \(p + 1)'s default button doesn't exist")
             }
-            var pageObject: [NavCommand] = [.setButtonPage(button: page.defaultButton, page: 0),
-                                            .playPlaylist(menuPlaylist(page: p))]
-            if menu.loopSeconds > 0 { pageObject.append(.goto(1)) }
-            objects.append(MovieObject(commands: pageObject))
+            objects.append(MovieObject(commands: show(page: p, button: page.defaultButton, loops: loops)))
             var pageCommands: [[NavCommand]] = []
             var pageNeighbours: [[Int]] = []
             for (b, button) in page.buttons.enumerated() {
@@ -133,15 +153,31 @@ struct HDMVMenuAuthor {
                     }
                     pageCommands.append([.move(register: subtitleRegister, value: on ? 1 : 0), .selectButton(b)])
                 case .playExtra(let n):
-                    throw MenuError.invalid("\(where_) plays extra \(n + 1), which isn't on the disc")
+                    guard callers.indices.contains(n) else {
+                        throw MenuError.invalid("\(where_) plays extra \(n + 1), which isn't on the disc")
+                    }
+                    callers[n].append((p, b))
+                    pageCommands.append([.move(register: callerRegister, value: callers[n].count), .jumpTitle(2 + n)])
                 }
             }
             commands.append(pageCommands)
             neighbours.append(pageNeighbours)
         }
+        var titles = [IndexTable.Entry(movieObject: 0, interactive: false)]
+        for (n, buttons) in callers.enumerated() {
+            var play: [NavCommand] = [.playPlaylist(extraPlaylist(n))]
+            var back: [NavCommand] = []
+            let backStart = play.count + 2 * buttons.count + 1
+            for (k, caller) in buttons.enumerated() {
+                let line = backStart + back.count
+                play += [.ifEqual(register: callerRegister, value: k + 1), .goto(line)]
+                back += show(page: caller.page, button: caller.button, loops: loops, at: line)
+            }
+            titles.append(IndexTable.Entry(movieObject: objects.count, interactive: false))
+            objects.append(MovieObject(commands: play + [.jumpObject(first)] + back))
+        }
         let menuEntry = IndexTable.Entry(movieObject: first, interactive: true)
-        let index = IndexTable(firstPlayback: menuEntry, topMenu: menuEntry,
-                               titles: [IndexTable.Entry(movieObject: 0, interactive: false)])
+        let index = IndexTable(firstPlayback: menuEntry, topMenu: menuEntry, titles: titles)
         return Navigation(objects: objects, index: index, buttonCommands: commands, neighbours: neighbours)
     }
 
@@ -153,9 +189,9 @@ struct HDMVMenuAuthor {
     /// CLI writes it next to the disc as `<name>.menu.json`.
     struct MenuMap: Codable, Equatable {
         struct Action: Codable, Equatable {
-            /// playFilm, playChapter, goToPage or setSubtitles.
+            /// playFilm, playChapter, goToPage, setSubtitles or playExtra.
             var type: String
-            /// Chapter index, page index, or 1/0 for subtitles on/off.
+            /// Chapter, page or extra index, or 1/0 for subtitles on/off.
             var value: Int?
         }
 
@@ -182,12 +218,20 @@ struct HDMVMenuAuthor {
             var buttons: [Button]
         }
 
+        /// Title 2 + its place in the list.
+        struct Extra: Codable, Equatable {
+            var playlist: Int
+            var name: String
+            var duration: Double
+        }
+
         var filmPlaylist: Int
         var firstPage: Int
         var loops: Bool
         var filmSubtitles: Bool
-        /// Seconds; the pipeline fills these in.
+        /// Seconds; the pipeline fills these and the extras in.
         var chapters: [Double] = []
+        var extras: [Extra] = []
         var pages: [Page]
 
         static func action(_ a: MenuAction) -> Action {
@@ -210,14 +254,14 @@ struct HDMVMenuAuthor {
     /// `root` is the disc folder (holding BDMV/). `workDir` takes the
     /// intermediate PNG, H.264 and AC-3 files.
     @discardableResult
-    func author(_ menu: DiscMenu, disc root: URL, workDir: URL, logger: RunLogger? = nil,
+    func author(_ menu: DiscMenu, disc root: URL, workDir: URL, extras: Int = 0, logger: RunLogger? = nil,
                 onLog: (@Sendable (String) -> Void)? = nil) async throws -> MenuMap {
         let fm = FileManager.default
         let bdmv = root.appendingPathComponent("BDMV")
         let filmMPLS = bdmv.appendingPathComponent("PLAYLIST/\(Self.clipName(Self.filmPlaylist)).mpls")
         guard let mplsData = try? Data(contentsOf: filmMPLS) else { throw MenuError.missingFilm(filmMPLS) }
         let film = try PlaylistSummary(mpls: mplsData)
-        let nav = try Self.navigation(for: menu, film: film)
+        let nav = try Self.navigation(for: menu, film: film, extras: extras)
         logger?.write("Menu: \(menu.pages.count) page(s), film has \(film.markCount) chapter mark(s), \(film.subtitleStreams) subtitle stream(s)")
 
         for dir in ["STREAM", "CLIPINF", "PLAYLIST", "BACKUP/CLIPINF", "BACKUP/PLAYLIST"] {
