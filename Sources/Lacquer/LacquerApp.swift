@@ -40,7 +40,8 @@ enum Entry {
 
 struct LacquerApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @StateObject private var coordinator = EncodeCoordinator(queueFile: EncodeCoordinator.defaultQueueFile)
+    @StateObject private var coordinator = EncodeCoordinator(queueFile: EncodeCoordinator.defaultQueueFile,
+                                                              designsFile: MenuDesignLibrary.defaultFile)
 
     var body: some Scene {
         Window(AppInfo.name, id: "main") {

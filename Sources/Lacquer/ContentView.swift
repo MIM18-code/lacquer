@@ -430,7 +430,7 @@ struct MenuDesignerWindow: View {
                     set: { coordinator.setMenu($0, for: jobID) }
                 ),
                 film: job.inputURL,
-                chapters: coordinator.chapters(for: job),
+                chapters: coordinator.chapters(for: job).map(\.time),
                 ffmpeg: ffmpeg,
                 hasSubtitles: job.subtitleURL != nil,
                 hdrTransfer: info.isHDR && coordinator.capabilities.canTonemapHDR ? info.colorTransfer : nil,

@@ -275,7 +275,7 @@ struct MenuDesignerView: View {
             .labelsHidden()
 
             switch template.background {
-            case .filmFrame:
+            case .filmFrame, .filmClip, .videoFile:
                 FramePicker(film: film, model: model, seconds: frameSeconds)
             case .imageFile(let path):
                 HStack {
@@ -619,6 +619,7 @@ final class MenuDesignerModel: ObservableObject {
         case .playChapter(let c): return "Scene \(c + 1): starts the film at this chapter."
         case .goToPage(let p): return p == 0 ? "Main menu: returns to the first page." : "Opens scene page \(p)."
         case .setSubtitles(let on): return on ? "Subtitles On: turns the subtitle track on." : "Subtitles Off: turns the subtitle track off."
+        case .playExtra(let n): return "Plays extra \(n + 1), then comes back here."
         }
     }
 }

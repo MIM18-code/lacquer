@@ -14,6 +14,16 @@ struct EncodeRequest: Sendable {
     /// The job's menu design. The pipeline renders it into `menu` once the
     /// chapter times are known.
     var menuTemplate: MenuTemplate?
+    /// The disc's own chapters; nil makes them from `settings.chapters`.
+    var chapters: [DiscChapter]?
+    /// Bonus films. They need a menu to be reachable.
+    var extras: [DiscExtra] = []
+
+    /// Extras that go on the disc: only a menu can reach them, and M2TS
+    /// output has room for the film alone.
+    var authoredExtras: [DiscExtra] {
+        wantsMenu && settings.outputMode != .m2tsOnly ? extras : []
+    }
 
     var wantsMenu: Bool { menu != nil || menuTemplate != nil }
     /// Write `<name>.menu.json` (see `HDMVMenuAuthor.MenuMap`) next to the
@@ -29,6 +39,8 @@ struct EncodeRequest: Sendable {
         self.subtitle = job.subtitleURL
         self.subtitleLanguage = job.subtitleLanguageCode.isEmpty ? "eng" : job.subtitleLanguageCode
         self.menuTemplate = Features.discMenus ? job.menu : nil
+        self.chapters = job.resolvedChapters(with: settings)
+        self.extras = job.extras
     }
 
     init(input: URL, info: MediaInfo, settings: EncodeSettings,
@@ -64,8 +76,15 @@ struct EncodePlan: Equatable, Sendable {
     /// Approximate size of the finished output, which is also roughly the
     /// size of the intermediate streams in the work folder.
     var estimatedBytes: Int64
-    var chapterTimes: [Double]
+    /// The film's chapters, on frame starts.
+    var chapters: [DiscChapter]
     var warnings: [PlanWarning]
+    /// How `estimatedBytes` splits up, for the disc gauge.
+    var filmBytes: Int64
+    var extrasBytes: Int64
+    var menuBytes: Int64
+
+    var chapterTimes: [Double] { chapters.map(\.time) }
 
     var isBlocked: Bool { warnings.contains { $0.level == .blocking } }
     var worstLevel: PlanWarning.Level? { warnings.map(\.level).max() }
@@ -78,25 +97,42 @@ struct EncodePlan: Equatable, Sendable {
         let audioKbps = effectiveAudioKbps(req)
         let audioBps = audioKbps * 1000
         let disc = settings.discSize
+        // Chapter marks on frame starts, where the video encode puts IDR
+        // frames, so a chapter (from Next or a menu) starts exactly on it
+        // instead of at the GOP before.
+        let chapters = (req.chapters.map { DiscChapter.normalized($0, duration: info.duration) }
+                        ?? settings.chapters.chapterTimes(duration: info.duration).map { DiscChapter(time: $0) })
+            .map { chapter -> DiscChapter in
+                var c = chapter
+                c.time = req.standard.frameStart(nearest: c.time)
+                return c
+            }
+            .reduce(into: [DiscChapter]()) { if $0.last?.time != $1.time { $0.append($1) } }
+
+        // The film and its extras share the disc at one bitrate, after the
+        // menu clips have taken theirs.
+        let extras = req.authoredExtras
+        let extrasDuration = extras.map(\.mediaInfo.duration).reduce(0, +)
+        let totalDuration = info.duration + extrasDuration
+        let menuBytes = settings.outputMode == .m2tsOnly ? 0
+            : (req.menuTemplate?.estimatedBytes(chapters: chapters.count, extras: extras.count) ?? 0)
+        func discBytes(_ d: DiscSize) -> Int64 { max(d.usableBytes - menuBytes, 1) }
         let vBitrate = BluRayEncoder.videoBitrate(
-            durationSeconds: info.duration,
-            discBytes: disc.usableBytes,
+            durationSeconds: totalDuration,
+            discBytes: discBytes(disc),
             audioBitsPerSecond: audioBps
         )
         let fits = BluRayEncoder.fitsOnDisc(
             videoBitrate: vBitrate,
-            durationSeconds: info.duration,
-            discBytes: disc.usableBytes,
+            durationSeconds: totalDuration,
+            discBytes: discBytes(disc),
             audioBitsPerSecond: audioBps
         )
         // ~3% transport-stream overhead on top of the elementary streams.
-        let bytes = Int64(Double(vBitrate + audioBps) * info.duration / 8 * 1.03)
-        // Chapter marks on frame starts, where the video encode puts IDR
-        // frames, so a chapter (from Next or a menu) starts exactly on it
-        // instead of at the GOP before.
-        let chapters = settings.chapters.chapterTimes(duration: info.duration)
-            .map { req.standard.frameStart(nearest: $0) }
-            .reduce(into: [Double]()) { if $0.last != $1 { $0.append($1) } }
+        func streamBytes(_ seconds: Double) -> Int64 { Int64(Double(vBitrate + audioBps) * seconds / 8 * 1.03) }
+        let filmBytes = streamBytes(info.duration)
+        let extrasBytes = streamBytes(extrasDuration)
+        let bytes = filmBytes + extrasBytes + menuBytes
 
         var warnings: [PlanWarning] = []
         let checksDisc = settings.outputMode != .m2tsOnly
@@ -104,17 +140,20 @@ struct EncodePlan: Equatable, Sendable {
             // Only suggest changes that would actually make it fit.
             var fixes: [String] = []
             func fitsWith(disc d: DiscSize, audioKbps a: Int) -> Bool {
-                let v = BluRayEncoder.videoBitrate(durationSeconds: info.duration, discBytes: d.usableBytes,
+                let v = BluRayEncoder.videoBitrate(durationSeconds: totalDuration, discBytes: discBytes(d),
                                                    audioBitsPerSecond: a * 1000)
-                return BluRayEncoder.fitsOnDisc(videoBitrate: v, durationSeconds: info.duration,
-                                                discBytes: d.usableBytes, audioBitsPerSecond: a * 1000)
+                return BluRayEncoder.fitsOnDisc(videoBitrate: v, durationSeconds: totalDuration,
+                                                discBytes: discBytes(d), audioBitsPerSecond: a * 1000)
             }
             if disc == .bd25 && fitsWith(disc: .bd50, audioKbps: audioKbps) { fixes.append("switch to BD-50") }
             if audioKbps > 448 && fitsWith(disc: disc, audioKbps: 448) { fixes.append("use 448 kbps audio") }
+            if !extras.isEmpty { fixes.append("take some extras off") }
             fixes.append(fixes.isEmpty ? "split it across discs" : "trim it")
             let advice = fixes.count == 1 ? fixes[0] : fixes.dropLast().joined(separator: ", ") + " or " + fixes.last!
             warnings.append(PlanWarning(level: .blocking, text:
-                "\(formatDuration(info.duration)) is too long for \(disc.shortName). To fit, \(advice)."))
+                (extras.isEmpty ? "\(formatDuration(info.duration)) is"
+                                : "The film and its extras run \(formatDuration(totalDuration)), which is")
+                + " too long for \(disc.shortName). To fit, \(advice)."))
         } else if checksDisc && vBitrate < BluRayEncoder.videoBitrateQualityFloor {
             warnings.append(PlanWarning(level: .caution, text:
                 "Video gets \(vBitrate / 1000) kbps to fit \(disc.shortName), below the 8,000 kbps where compression starts to show."
@@ -155,6 +194,14 @@ struct EncodePlan: Equatable, Sendable {
                 warnings.append(PlanWarning(level: .info, text: "M2TS output has no menus. Author them in Toast, or choose BDMV Folder."))
             }
         }
+        if !req.extras.isEmpty && extras.isEmpty {
+            warnings.append(PlanWarning(level: .caution, text: settings.outputMode == .m2tsOnly
+                ? "An M2TS file holds the film alone, so the extras are left off. Choose a BDMV folder or ISO to include them."
+                : "Extras are reached from a menu. Add one, or they're left off the disc."))
+        } else if !extras.isEmpty, let template = req.menuTemplate, !template.includeExtras {
+            warnings.append(PlanWarning(level: .caution, text:
+                "The menu's Extras button is off, so viewers can't get to the extras. They still take up space on the disc."))
+        }
         if !chapters.isEmpty && settings.outputMode == .m2tsOnly {
             warnings.append(PlanWarning(level: .info, text: "Chapters live in the disc playlist, which M2TS output doesn't have. Add them in Toast."))
         }
@@ -169,7 +216,8 @@ struct EncodePlan: Equatable, Sendable {
         }
         return EncodePlan(videoBitrate: vBitrate, audioBitrateKbps: audioKbps,
                           fitsOnDisc: fits, estimatedBytes: bytes,
-                          chapterTimes: chapters, warnings: warnings)
+                          chapters: chapters, warnings: warnings,
+                          filmBytes: filmBytes, extrasBytes: extrasBytes, menuBytes: menuBytes)
     }
 
     static func effectiveAudioKbps(_ req: EncodeRequest) -> Int {
@@ -404,7 +452,8 @@ struct EncodePipeline {
             ("video bitrate (bps)", "\(plan.videoBitrate)"),
             ("audio", "\(info.label(for: req.audio)) → AC-3 \(plan.audioBitrateKbps) kbps"),
             ("two-pass", settings.twoPass ? "yes" : "no"),
-            ("chapters", "\(settings.chapters.mode.rawValue) (\(plan.chapterTimes.count))"),
+            ("chapters", "\(plan.chapters.count)"),
+            ("extras", req.authoredExtras.isEmpty ? "—" : req.authoredExtras.map(\.name).joined(separator: ", ")),
             ("estimated size", ByteCountFormatter.string(fromByteCount: plan.estimatedBytes, countStyle: .file))
         ])
         for w in plan.warnings {
@@ -439,8 +488,10 @@ struct EncodePipeline {
             do {
                 req.menu = try await MenuRenderer(ffmpeg: tools.ffmpeg, hdrTransfer: hdr,
                                                   deinterlace: info.sourceIsInterlaced)
-                    .render(template: template, film: req.input, chapters: plan.chapterTimes,
-                            hasSubtitles: req.subtitle != nil)
+                    .render(template: template, film: req.input, content: MenuContent(
+                        chapters: plan.chapters,
+                        extras: MenuContent.extras(req.authoredExtras, canTonemap: capabilities.canTonemapHDR),
+                        hasSubtitles: req.subtitle != nil))
                 log.write("Rendered \(req.menu?.pages.count ?? 0) menu pages (\(template.style.displayName))")
                 // Refuse a layout the disc image can't hold now, not after the encode.
                 try UDFImageWriter.checkLayout(menuPages: req.menu?.pages.count ?? 0)

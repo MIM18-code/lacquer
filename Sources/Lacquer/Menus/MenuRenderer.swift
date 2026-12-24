@@ -32,6 +32,10 @@ actor FrameStore {
     private var bytes = 0
     private let byteLimit = 240_000_000
 
+    /// Stands in for ffmpeg in `--snapshot`, which has no films to read.
+    /// Set once, before any frame is asked for.
+    nonisolated(unsafe) static var offline: (@Sendable (_ film: URL, _ seconds: Double, _ box: CGSize) -> CGImage)?
+
     init(ffmpeg: URL, hdrTransfer: String? = nil, deinterlace: Bool = false) {
         self.ffmpeg = ffmpeg
         self.hdrTransfer = hdrTransfer
@@ -48,6 +52,7 @@ actor FrameStore {
             order.append(key)
             return hit
         }
+        if let offline = Self.offline { return offline(film, t, box) }
         let image = try await Self.grab(ffmpeg: ffmpeg, film: film, at: t, box: box, hdrTransfer: hdrTransfer,
                                     deinterlace: deinterlace)
         try Task.checkCancellation()
@@ -123,9 +128,19 @@ final class MenuRenderer: Sendable {
     }
 
     func render(template: MenuTemplate, film: URL, chapters: [Double], hasSubtitles: Bool) async throws -> DiscMenu {
-        let plan = MenuPlanner.plan(template: template, chapters: chapters, hasSubtitles: hasSubtitles)
+        try await render(template: template, film: film,
+                         content: MenuContent(chapters: chapters.map { DiscChapter(time: $0) }, hasSubtitles: hasSubtitles))
+    }
+
+    func renderPage(_ index: Int, template: MenuTemplate, film: URL, chapters: [Double], hasSubtitles: Bool) async throws -> MenuPage {
+        try await renderPage(index, template: template, film: film,
+                             content: MenuContent(chapters: chapters.map { DiscChapter(time: $0) }, hasSubtitles: hasSubtitles))
+    }
+
+    func render(template: MenuTemplate, film: URL, content: MenuContent) async throws -> DiscMenu {
+        let plan = MenuPlanner.plan(template: template, content: content)
         let still = try await backgroundStill(template, film: film)
-        let thumbs = try await thumbnails(for: Array(plan.pages.indices), plan: plan, film: film, chapters: chapters)
+        let thumbs = try await thumbnails(for: Array(plan.pages.indices), plan: plan, film: film, chapters: content.chapters)
         var pages: [MenuPage] = []
         for i in plan.pages.indices {
             try Task.checkCancellation()
@@ -135,11 +150,11 @@ final class MenuRenderer: Sendable {
     }
 
     /// One page, for live preview. Only the thumbnails that page shows are fetched.
-    func renderPage(_ index: Int, template: MenuTemplate, film: URL, chapters: [Double], hasSubtitles: Bool) async throws -> MenuPage {
-        let plan = MenuPlanner.plan(template: template, chapters: chapters, hasSubtitles: hasSubtitles)
+    func renderPage(_ index: Int, template: MenuTemplate, film: URL, content: MenuContent) async throws -> MenuPage {
+        let plan = MenuPlanner.plan(template: template, content: content)
         guard plan.pages.indices.contains(index) else { throw MenuRenderError.pageOutOfRange(index) }
         let still = try await backgroundStill(template, film: film)
-        let thumbs = try await thumbnails(for: [index], plan: plan, film: film, chapters: chapters)
+        let thumbs = try await thumbnails(for: [index], plan: plan, film: film, chapters: content.chapters)
         try Task.checkCancellation()
         return Self.composePage(plan: plan, index: index, still: still, thumbnails: thumbs)
     }
@@ -155,8 +170,10 @@ final class MenuRenderer: Sendable {
 
     private func backgroundStill(_ template: MenuTemplate, film: URL) async throws -> CGImage {
         switch template.background {
-        case .filmFrame(let seconds):
+        case .filmFrame(let seconds), .filmClip(let seconds):
             return try await frames.frame(film: film, at: seconds, fitting: MenuGeometry.size)
+        case .videoFile(let path, let seconds):
+            return try await frames.frame(film: URL(fileURLWithPath: path), at: seconds, fitting: MenuGeometry.size)
         case .imageFile(let path):
             guard let image = MenuImageIO.load(URL(fileURLWithPath: path)) else {
                 throw MenuRenderError.imageUnreadable(path)
@@ -165,7 +182,7 @@ final class MenuRenderer: Sendable {
         }
     }
 
-    private func thumbnails(for pageIndices: [Int], plan: MenuPlan, film: URL, chapters: [Double]) async throws -> [Int: CGImage] {
+    private func thumbnails(for pageIndices: [Int], plan: MenuPlan, film: URL, chapters: [DiscChapter]) async throws -> [Int: CGImage] {
         var wanted: [Int] = []
         for p in pageIndices {
             for b in plan.pages[p].buttons {
@@ -180,10 +197,11 @@ final class MenuRenderer: Sendable {
                 guard next < wanted.count else { return }
                 let chapter = wanted[next]
                 next += 1
-                let time = chapters[chapter]
+                let time = chapters[chapter].time
+                // The chosen frame, then a second in; a chapter at the very end can't give either.
+                let times = [chapters[chapter].frame, time + Self.thumbnailOffset, time].compactMap { $0 }
                 group.addTask {
-                    // A chapter at the very end can't give a frame a second in.
-                    for t in [time + Self.thumbnailOffset, time] {
+                    for t in times {
                         if let img = try? await frames.frame(film: film, at: t, fitting: Self.thumbnailBox) {
                             return (chapter, img)
                         }
@@ -250,7 +268,7 @@ enum MenuArt {
         let isMain = page.kind == .main
 
         switch style.preset {
-        case .fullFrame:
+        case .fullFrame, .marquee, .sidebar, .poster:
             if isMain {
                 c.draw(still, in: frame, fit: .fill)
                 c.fill(frame, MenuColor.black.with(alpha: 0.1))

@@ -1,0 +1,116 @@
+import Foundation
+
+// What goes on a disc besides the film itself: chapters with names, and
+// extras (bonus films reached from the menu).
+
+/// One chapter of the film. The time is the Blu-ray chapter mark; the name
+/// and picture only appear on the menu's scene pages, since Blu-ray
+/// chapters themselves have no names.
+struct DiscChapter: Codable, Equatable, Sendable {
+    /// Seconds from the start of the film.
+    var time: Double
+    /// Blank shows "Scene N".
+    var name: String = ""
+    /// Film time of the scene's thumbnail. nil: a second into the chapter.
+    var frame: Double?
+
+    /// Longest name kept; the menu tile shortens what doesn't fit.
+    static let maxNameLength = 60
+
+    /// In time order, inside the film, one per time, starting at 0: what a
+    /// disc playlist needs. An empty list stays empty (no chapters).
+    static func normalized(_ chapters: [DiscChapter], duration: Double) -> [DiscChapter] {
+        var kept = chapters
+            .filter { $0.time.isFinite && $0.time >= 0 && $0.time < max(duration, 0.001) }
+            .sorted { $0.time < $1.time }
+        guard !kept.isEmpty else { return [] }
+        if kept[0].time > 0 {
+            // Players start the film at the first mark, so there has to be one at 0.
+            if kept[0].time < 0.5 { kept[0].time = 0 } else { kept.insert(DiscChapter(time: 0), at: 0) }
+        }
+        var result: [DiscChapter] = []
+        for c in kept {
+            // Marks closer than half a second would land on the same second-long GOP.
+            if let last = result.last, c.time - last.time < 0.5 {
+                if last.name.isEmpty { result[result.count - 1].name = c.name }
+                if last.frame == nil { result[result.count - 1].frame = c.frame }
+                continue
+            }
+            result.append(c)
+        }
+        return result
+    }
+
+    /// Every `interval` seconds, leaving out one that would fall in the
+    /// film's last five seconds.
+    static func every(_ interval: Double, duration: Double) -> [DiscChapter] {
+        guard duration > 0, interval >= 1 else { return [] }
+        var result = [DiscChapter(time: 0)]
+        var t = interval
+        while t < duration - 5 {
+            result.append(DiscChapter(time: t))
+            t += interval
+        }
+        return result
+    }
+}
+
+/// A bonus film on the disc: a trailer, deleted scenes, a making-of. Each
+/// becomes its own title, reached from the menu's Extras page.
+struct DiscExtra: Identifiable, Equatable, Sendable {
+    let id: UUID
+    var url: URL
+    var name: String
+    var mediaInfo: MediaInfo
+    var audioSource: AudioSource
+    /// Time of its thumbnail; nil picks one a quarter of the way in.
+    var frame: Double?
+
+    init(id: UUID = UUID(), url: URL, mediaInfo: MediaInfo, name: String? = nil, frame: Double? = nil) {
+        self.id = id
+        self.url = url
+        self.mediaInfo = mediaInfo
+        self.name = name ?? MenuTemplate.titleGuess(for: url)
+        self.audioSource = AudioStreamPicker.bestSource(for: mediaInfo)
+        self.frame = frame
+    }
+
+    var frameSeconds: Double { min(frame ?? mediaInfo.duration * 0.25, max(0, mediaInfo.duration - 0.5)) }
+}
+
+/// An extra as written to queue.json; its media info is probed again.
+struct SavedExtra: Codable, Equatable, Sendable {
+    var path: String
+    var name: String
+    var frame: Double?
+
+    init(_ extra: DiscExtra) {
+        path = extra.url.path
+        name = extra.name
+        frame = extra.frame
+    }
+}
+
+/// Everything a menu is laid out from besides its design.
+struct MenuContent: Equatable, Sendable {
+    var chapters: [DiscChapter] = []
+    var extras: [MenuExtra] = []
+    var hasSubtitles = false
+
+    struct MenuExtra: Equatable, Sendable {
+        var name: String
+        var film: URL
+        var duration: Double
+        var frame: Double
+        var hdrTransfer: String?
+        var deinterlace = false
+    }
+
+    static func extras(_ list: [DiscExtra], canTonemap: Bool) -> [MenuExtra] {
+        list.map {
+            MenuExtra(name: $0.name, film: $0.url, duration: $0.mediaInfo.duration, frame: $0.frameSeconds,
+                      hdrTransfer: $0.mediaInfo.isHDR && canTonemap ? $0.mediaInfo.colorTransfer : nil,
+                      deinterlace: $0.mediaInfo.sourceIsInterlaced)
+        }
+    }
+}

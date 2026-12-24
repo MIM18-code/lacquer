@@ -132,6 +132,8 @@ struct HDMVMenuAuthor {
                         throw MenuError.invalid("\(where_) switches subtitles, but the film has none")
                     }
                     pageCommands.append([.move(register: subtitleRegister, value: on ? 1 : 0), .selectButton(b)])
+                case .playExtra(let n):
+                    throw MenuError.invalid("\(where_) plays extra \(n + 1), which isn't on the disc")
                 }
             }
             commands.append(pageCommands)
@@ -194,6 +196,7 @@ struct HDMVMenuAuthor {
             case .playChapter(let n): return Action(type: "playChapter", value: n)
             case .goToPage(let p): return Action(type: "goToPage", value: p)
             case .setSubtitles(let on): return Action(type: "setSubtitles", value: on ? 1 : 0)
+            case .playExtra(let n): return Action(type: "playExtra", value: n)
             }
         }
 

@@ -97,7 +97,7 @@ struct MenuStyle: Sendable {
 
     static func style(for preset: MenuStylePreset) -> MenuStyle {
         switch preset {
-        case .fullFrame:
+        case .fullFrame, .marquee, .sidebar, .poster:
             return MenuStyle(
                 preset: preset, selection: .underline, mainLayout: .lowerLeftRow,
                 text: MenuColor(hex: 0xF5F1E8), accent: MenuColor(hex: 0xE6B45E),

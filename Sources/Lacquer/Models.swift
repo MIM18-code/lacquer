@@ -483,6 +483,9 @@ struct MediaInfo: Equatable, Sendable {
     /// Pixel aspect ratio; 1 for square pixels. Anamorphic DV is 32:27 or 8:9.
     var sampleAspect: Double = 1
     var videoStartTime: Double = 0
+    /// Chapters embedded in the file (Final Cut and Compressor write them),
+    /// normalized; empty when it has none.
+    var chapters: [DiscChapter] = []
 
     /// PQ (HDR10, Dolby Vision base layer) or HLG.
     var isHDR: Bool {
@@ -592,6 +595,10 @@ struct EncodeJob: Identifiable, Equatable, Sendable {
     var subtitleLanguageCode: String = "eng"
     /// On-screen disc menu, or nil for a disc that plays straight away.
     var menu: MenuTemplate?
+    /// This disc's own chapters. Nil follows the setting for every disc.
+    var chapters: [DiscChapter]?
+    /// Bonus films, reached from the menu.
+    var extras: [DiscExtra] = []
     var status: JobStatus = .pending
     var stage: EncodeStage = .idle
     var progress: Double = 0
@@ -611,6 +618,15 @@ struct EncodeJob: Identifiable, Equatable, Sendable {
         self.inputURL = inputURL
         self.mediaInfo = mediaInfo
         self.audioSource = AudioStreamPicker.bestSource(for: mediaInfo)
+    }
+
+    /// The chapters the disc gets: its own, or the ones the setting for
+    /// every disc makes. Names from menus saved by older versions are filled in.
+    func resolvedChapters(with settings: EncodeSettings) -> [DiscChapter] {
+        if let chapters { return DiscChapter.normalized(chapters, duration: mediaInfo.duration) }
+        return settings.chapters.chapterTimes(duration: mediaInfo.duration).enumerated().map { i, time in
+            DiscChapter(time: time, name: menu?.legacySceneName(i) ?? "")
+        }
     }
 
     func standard(with settings: EncodeSettings) -> VideoStandard {
@@ -638,6 +654,9 @@ struct SavedJob: Codable, Equatable {
     var subtitlePath: String?
     var subtitleLanguageCode: String
     var menu: MenuTemplate?
+    /// Both optional, so a queue saved by an older version still reads.
+    var chapters: [DiscChapter]?
+    var extras: [SavedExtra]?
     var status: Status
     var errorMessage: String?
 
@@ -656,13 +675,15 @@ struct SavedJob: Codable, Equatable {
         subtitlePath = job.subtitleURL?.path
         subtitleLanguageCode = job.subtitleLanguageCode
         menu = job.menu
+        chapters = job.chapters
+        extras = job.extras.isEmpty ? nil : job.extras.map(SavedExtra.init)
         errorMessage = status == .failed ? job.errorMessage : nil
     }
 
     /// Puts the saved choices back on a freshly probed job. A saved audio
     /// choice the new probe doesn't offer (the master was re-exported with
     /// other tracks) falls back to the best guess; a missing subtitle file
-    /// is dropped.
+    /// is dropped. Extras need probing first, so the coordinator adds them.
     func apply(to job: inout EncodeJob, fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) {
         job.standardOverride = standardOverride
         if job.mediaInfo.audioOptions.contains(where: { $0.source == audioSource }) {
@@ -675,6 +696,8 @@ struct SavedJob: Codable, Equatable {
         }
         job.subtitleLanguageCode = subtitleLanguageCode
         job.menu = menu
+        // Kept even if the new cut is shorter: chapters past its end are left out when the disc is planned.
+        job.chapters = chapters
         switch status {
         case .pending: job.status = .pending
         case .failed:

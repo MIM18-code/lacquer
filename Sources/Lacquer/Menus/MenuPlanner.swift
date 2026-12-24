@@ -73,7 +73,27 @@ struct MenuPlan: Sendable {
     var pages: [PlannedPage]
     var hasScenes: Bool
     var hasSubtitles: Bool
+    /// The template's placement after keeping both groups inside the
+    /// title-safe area: what the page really uses. Store this after a drag,
+    /// so pushing past the edge doesn't build up travel to undo.
+    var placement = MenuPlacement()
     var scenePageCount: Int { pages.count - 1 }
+}
+
+/// The parts of the main page a person can drag.
+enum MenuGroup: CaseIterable, Sendable { case title, buttons }
+
+extension PlannedPage {
+    /// The rect around a group on the frame; nil when the page hasn't got it.
+    func bounds(of group: MenuGroup) -> CGRect? {
+        let rects: [CGRect]
+        switch group {
+        case .title: rects = texts.filter { $0.role == .title || $0.role == .subtitle }.map(\.bounds)
+        case .buttons: rects = kind == .main ? buttons.map(\.rect) : []
+        }
+        guard let first = rects.first else { return nil }
+        return rects.dropFirst().reduce(first) { $0.union($1) }
+    }
 }
 
 // MARK: - Navigation
@@ -124,6 +144,13 @@ enum MenuPlanner {
     static let subtitleMaxHeight: CGFloat = 110
 
     static func plan(template: MenuTemplate, chapters: [Double], hasSubtitles: Bool) -> MenuPlan {
+        plan(template: template, content: MenuContent(chapters: chapters.map { DiscChapter(time: $0) },
+                                                      hasSubtitles: hasSubtitles))
+    }
+
+    static func plan(template: MenuTemplate, content: MenuContent) -> MenuPlan {
+        let chapters = content.chapters.map(\.time)
+        let hasSubtitles = content.hasSubtitles
         let style = MenuStyle.style(for: template.style)
         let settings = template.scenePages.clamped
         let showScenes = template.includeScenes && chapters.count >= 2
@@ -135,7 +162,7 @@ enum MenuPlanner {
         var pages = [mainPage(template: template, style: style, showScenes: showScenes, showSubtitles: showSubtitles)]
         for p in 0..<pageCount {
             pages.append(scenesPage(index: p, of: pageCount, chapters: chapters, settings: settings, style: style,
-                                    name: template.sceneName))
+                                    name: { template.sceneName($0, in: content.chapters) }))
         }
         return MenuPlan(style: style, pages: pages, hasScenes: showScenes, hasSubtitles: showSubtitles)
     }

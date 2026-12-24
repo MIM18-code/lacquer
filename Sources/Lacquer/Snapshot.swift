@@ -196,7 +196,7 @@ enum Snapshot {
             duration: job.mediaInfo.duration,
             frame: thumb)
         return MenuDesignerView(template: .constant(template), film: job.inputURL,
-                                chapters: c.chapters(for: job), ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
+                                chapters: c.chapters(for: job).map(\.time), ffmpeg: URL(fileURLWithPath: "/usr/bin/true"),
                                 hasSubtitles: true, offline: offline)
             .environmentObject(c)
     }

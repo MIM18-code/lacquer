@@ -2,6 +2,21 @@ import Foundation
 import SwiftUI
 import AppKit
 
+/// The parts of a disc the workspace shows one at a time.
+enum WorkspaceTab: String, CaseIterable, Identifiable, Sendable {
+    case disc, chapters, menu, extras
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .disc: return "Disc"
+        case .chapters: return "Chapters"
+        case .menu: return "Menu"
+        case .extras: return "Extras"
+        }
+    }
+}
+
 /// Drives the UI: the job queue, the sidebar settings and the run loop.
 /// The encode itself lives in `EncodePipeline`.
 @MainActor
@@ -26,6 +41,15 @@ final class EncodeCoordinator: ObservableObject {
     @Published private(set) var stopRequested = false
     /// Queue rows showing their format, audio, subtitle and menu controls.
     @Published var expandedJobIDs: Set<UUID> = []
+    /// The disc shown in the workspace, and which of its tabs.
+    @Published var selectedJobID: UUID?
+    @Published var tab: WorkspaceTab = .disc
+    @Published private(set) var undoStack: [UndoStep] = []
+    @Published private(set) var redoStack: [UndoStep] = []
+    /// The clock undo merging reads; tests replace it.
+    var now: () -> Date = Date.init
+    /// Menu designs saved for other discs.
+    let designs: MenuDesignLibrary
 
     /// The queue run. Internal so tests can stand in a run without encoding.
     var runTask: Task<Void, Never>?
@@ -47,8 +71,10 @@ final class EncodeCoordinator: ObservableObject {
     /// missing-tools alert.
     let discoversTools: Bool
 
-    init(defaults: UserDefaults = .standard, queueFile: URL? = nil, discoversTools: Bool = true) {
+    init(defaults: UserDefaults = .standard, queueFile: URL? = nil, discoversTools: Bool = true,
+         designsFile: URL? = nil) {
         self.defaults = defaults
+        self.designs = MenuDesignLibrary(file: designsFile)
         self.queueFile = queueFile
         self.discoversTools = discoversTools
         self.settings = EncodeSettings.load(from: defaults)
@@ -156,10 +182,17 @@ final class EncodeCoordinator: ObservableObject {
             if let index = unrestored.firstIndex(where: {
                 URL(fileURLWithPath: $0.inputPath).standardizedFileURL == key
             }) {
-                unrestored[index].apply(to: &job)
-                unrestored.remove(at: index)
+                let entry = unrestored.remove(at: index)
+                entry.apply(to: &job)
+                for extra in entry.extras ?? [] {
+                    let extraURL = URL(fileURLWithPath: extra.path)
+                    if let info = try? await MediaProbe(ffprobe: tools.ffprobe).probe(extraURL) {
+                        job.extras.append(DiscExtra(url: extraURL, mediaInfo: info, name: extra.name, frame: extra.frame))
+                    }
+                }
             }
             jobs.append(job)
+            if selectedJobID == nil { selectedJobID = job.id }
             logAdded(job)
             return nil
         } catch {
@@ -203,29 +236,186 @@ final class EncodeCoordinator: ObservableObject {
     /// Mutators are no-ops while the job is running; the pipeline has
     /// already taken its snapshot.
     func setSubtitle(_ url: URL?, for jobID: UUID) {
-        mutateEditable(jobID) { $0.subtitleURL = url }
+        edit(jobID, url == nil ? "Remove Subtitles" : "Add Subtitles") { $0.subtitleURL = url }
     }
 
     func setSubtitleLanguage(_ code: String, for jobID: UUID) {
-        mutateEditable(jobID) { $0.subtitleLanguageCode = code }
+        edit(jobID, "Change Subtitle Language") { $0.subtitleLanguageCode = code }
     }
 
     func setAudioSource(_ source: AudioSource, for jobID: UUID) {
-        mutateEditable(jobID) { $0.audioSource = source }
+        edit(jobID, "Change Audio Track") { $0.audioSource = source }
     }
 
-    func setMenu(_ menu: MenuTemplate?, for jobID: UUID) {
-        mutateEditable(jobID) { $0.menu = menu }
+    /// `merging`: changes with the same key within a moment of each other
+    /// (typing, dragging a slider) undo as one step.
+    func setMenu(_ menu: MenuTemplate?, for jobID: UUID, action: String = "Change Menu", merging key: String? = nil) {
+        edit(jobID, action, merging: key) { $0.menu = menu }
     }
 
-    /// Chapter times for a job under the current settings; the menu's scene
-    /// pages follow them.
-    func chapters(for job: EncodeJob) -> [Double] {
-        settings.chapters.chapterTimes(duration: job.mediaInfo.duration)
+    /// The chapters a disc gets: its own, or the ones the setting for every
+    /// disc makes. The menu's scene pages follow them.
+    func chapters(for job: EncodeJob) -> [DiscChapter] {
+        job.resolvedChapters(with: settings)
+    }
+
+    /// Gives a disc its own chapters; nil goes back to the setting for every disc.
+    func setChapters(_ chapters: [DiscChapter]?, for jobID: UUID, action: String = "Change Chapters",
+                     merging key: String? = nil) {
+        edit(jobID, action, merging: key) { job in
+            let duration = job.mediaInfo.duration
+            job.chapters = chapters.map { DiscChapter.normalized($0, duration: duration) }
+        }
     }
 
     func setStandardOverride(_ standard: VideoStandard?, for jobID: UUID) {
-        mutateEditable(jobID) { $0.standardOverride = standard }
+        edit(jobID, "Change Format") { $0.standardOverride = standard }
+    }
+
+    /// What the menu shows besides its design: chapters, extras, subtitles.
+    func menuContent(for job: EncodeJob) -> MenuContent {
+        MenuContent(chapters: chapters(for: job),
+                    extras: MenuContent.extras(job.extras, canTonemap: capabilities.canTonemapHDR),
+                    hasSubtitles: job.subtitleURL != nil)
+    }
+
+    /// Puts a saved design on several discs. A disc without a menu gets one.
+    func applyDesign(_ design: MenuDesign, to jobIDs: [UUID]) {
+        for id in jobIDs {
+            edit(id, "Apply \(design.name)") {
+                let base = $0.menu ?? .suggested(forFilm: $0.inputURL, duration: $0.mediaInfo.duration)
+                $0.menu = design.applied(to: base)
+            }
+        }
+    }
+
+    // MARK: - Extras
+
+    /// Probes the files and adds them to a disc as bonus films. Reports
+    /// every file that couldn't be read in one alert.
+    func addExtras(_ urls: [URL], to jobID: UUID) async {
+        guard let tools else { return }
+        var added: [DiscExtra] = []
+        var failures: [String] = []
+        for url in urls {
+            do {
+                added.append(DiscExtra(url: url, mediaInfo: try await MediaProbe(ffprobe: tools.ffprobe).probe(url)))
+            } catch {
+                failures.append(Self.unreadableMessage(for: url, error: error))
+            }
+        }
+        if !added.isEmpty {
+            edit(jobID, added.count == 1 ? "Add Extra" : "Add Extras") { job in
+                let present = Set(job.extras.map(\.url.standardizedFileURL))
+                job.extras += added.filter { !present.contains($0.url.standardizedFileURL) }
+            }
+        }
+        if !failures.isEmpty {
+            errorTitle = failures.count == 1 ? "This extra wasn't added" : "\(failures.count) extras weren't added"
+            errorMessage = failures.joined(separator: "\n\n")
+        }
+    }
+
+    func setExtras(_ extras: [DiscExtra], for jobID: UUID, action: String = "Change Extras", merging key: String? = nil) {
+        edit(jobID, action, merging: key) { $0.extras = extras }
+    }
+
+    // MARK: - Undo
+
+    /// Everything a person can change about one disc. An undo step swaps a
+    /// whole copy, so no change needs its own inverse.
+    struct DiscEdits: Equatable {
+        var standardOverride: VideoStandard?
+        var audioSource: AudioSource
+        var subtitleURL: URL?
+        var subtitleLanguageCode: String
+        var menu: MenuTemplate?
+        var chapters: [DiscChapter]?
+        var extras: [DiscExtra]
+
+        init(_ job: EncodeJob) {
+            standardOverride = job.standardOverride
+            audioSource = job.audioSource
+            subtitleURL = job.subtitleURL
+            subtitleLanguageCode = job.subtitleLanguageCode
+            menu = job.menu
+            chapters = job.chapters
+            extras = job.extras
+        }
+
+        func apply(to job: inout EncodeJob) {
+            job.standardOverride = standardOverride
+            job.audioSource = audioSource
+            job.subtitleURL = subtitleURL
+            job.subtitleLanguageCode = subtitleLanguageCode
+            job.menu = menu
+            job.chapters = chapters
+            job.extras = extras
+        }
+    }
+
+    struct UndoStep: Equatable {
+        var jobID: UUID
+        var name: String
+        var before: DiscEdits
+        var after: DiscEdits
+        var key: String?
+        var time: Date
+    }
+
+    static let undoLimit = 200
+    /// Same-key changes closer together than this undo as one.
+    static let undoMergeWindow: TimeInterval = 1.5
+
+    /// Every change to a disc goes through here, so all of them can be
+    /// undone. A no-op while the disc is encoding or done.
+    func edit(_ id: UUID, _ name: String, merging key: String? = nil, _ change: (inout EncodeJob) -> Void) {
+        guard let index = jobs.firstIndex(where: { $0.id == id }), jobs[index].status.isEditable else { return }
+        let before = DiscEdits(jobs[index])
+        var job = jobs[index]
+        change(&job)
+        let after = DiscEdits(job)
+        guard after != before else { return }
+        jobs[index] = job
+        redoStack = []
+        let time = now()
+        if let key, let last = undoStack.last, last.key == key, last.jobID == id,
+           time.timeIntervalSince(last.time) < Self.undoMergeWindow {
+            undoStack[undoStack.count - 1].after = after
+            undoStack[undoStack.count - 1].time = time
+            return
+        }
+        undoStack.append(UndoStep(jobID: id, name: name, before: before, after: after, key: key, time: time))
+        if undoStack.count > Self.undoLimit { undoStack.removeFirst(undoStack.count - Self.undoLimit) }
+    }
+
+    private func isEditable(_ id: UUID) -> Bool {
+        jobs.first { $0.id == id }?.status.isEditable ?? false
+    }
+
+    var canUndo: Bool { undoStack.last.map { isEditable($0.jobID) } ?? false }
+    var canRedo: Bool { redoStack.last.map { isEditable($0.jobID) } ?? false }
+
+    func undo() {
+        guard canUndo, let step = undoStack.popLast() else { return }
+        mutateJob(id: step.jobID) { step.before.apply(to: &$0) }
+        redoStack.append(step)
+        selectedJobID = step.jobID
+    }
+
+    func redo() {
+        guard canRedo, let step = redoStack.popLast() else { return }
+        mutateJob(id: step.jobID) { step.after.apply(to: &$0) }
+        // Typing after a redo starts a new step.
+        var done = step
+        done.key = nil
+        undoStack.append(done)
+        selectedJobID = step.jobID
+    }
+
+    private func dropUndo(for id: UUID) {
+        undoStack.removeAll { $0.jobID == id }
+        redoStack.removeAll { $0.jobID == id }
     }
 
     func plan(for job: EncodeJob) -> EncodePlan {
@@ -239,9 +429,25 @@ final class EncodeCoordinator: ObservableObject {
     }
 
     func removeJob(_ job: EncodeJob) {
-        guard job.status != .running else { return }
-        jobs.removeAll { $0.id == job.id }
+        guard job.status != .running, let index = jobs.firstIndex(where: { $0.id == job.id }) else { return }
+        // The row that takes its place, or the one before it at the end.
+        if selectedJobID == job.id {
+            let next = index + 1 < jobs.count ? index + 1 : index - 1
+            selectedJobID = jobs.indices.contains(next) ? jobs[next].id : nil
+        }
+        jobs.remove(at: index)
         expandedJobIDs.remove(job.id)
+        dropUndo(for: job.id)
+    }
+
+    /// Discs encode in list order, so dragging one up runs it sooner.
+    func moveJobs(fromOffsets source: IndexSet, toOffset destination: Int) {
+        let moved = source.sorted().compactMap { jobs.indices.contains($0) ? jobs[$0] : nil }
+        guard !moved.isEmpty else { return }
+        var result = jobs.enumerated().filter { !source.contains($0.offset) }.map(\.element)
+        let insertion = min(max(0, destination - source.filter { $0 < destination }.count), result.count)
+        result.insert(contentsOf: moved, at: insertion)
+        jobs = result
     }
 
     func retry(_ job: EncodeJob) {
@@ -261,7 +467,7 @@ final class EncodeCoordinator: ObservableObject {
     }
 
     func clearFinished() {
-        jobs.removeAll { $0.status == .done }
+        for job in jobs where job.status == .done { removeJob(job) }
     }
 
     // MARK: - Run
@@ -385,6 +591,8 @@ final class EncodeCoordinator: ObservableObject {
         defer { runningJobID = nil }
 
         let request = EncodeRequest(job: job, settings: settings)
+        // What this disc is made from is settled now.
+        dropUndo(for: jobID)
         mutateJob(id: jobID) {
             $0.status = .running
             $0.startedOutputMode = request.settings.outputMode
@@ -528,6 +736,7 @@ final class EncodeCoordinator: ObservableObject {
         var offline: [String] = []
         var missing: [String] = []
         var unreadable: [String] = []
+        var lostExtras: [String] = []
         var seen: Set<String> = []
         for entry in saved {
             let url = URL(fileURLWithPath: entry.inputPath)
@@ -544,6 +753,15 @@ final class EncodeCoordinator: ObservableObject {
             do {
                 var job = EncodeJob(inputURL: url, mediaInfo: try await MediaProbe(ffprobe: tools.ffprobe).probe(url))
                 entry.apply(to: &job)
+                for extra in entry.extras ?? [] {
+                    let extraURL = URL(fileURLWithPath: extra.path)
+                    guard FileManager.default.fileExists(atPath: extraURL.path),
+                          let info = try? await MediaProbe(ffprobe: tools.ffprobe).probe(extraURL) else {
+                        lostExtras.append("\(extraURL.lastPathComponent) (on \(url.lastPathComponent))")
+                        continue
+                    }
+                    job.extras.append(DiscExtra(url: extraURL, mediaInfo: info, name: extra.name, frame: extra.frame))
+                }
                 restored.append(job)
             } catch {
                 unreadable.append(Self.unreadableMessage(for: url, error: error))
@@ -556,10 +774,16 @@ final class EncodeCoordinator: ObservableObject {
         unrestored = kept
         queueLoaded = true
         jobs = restored + jobs
+        if selectedJobID == nil { selectedJobID = jobs.first?.id }
 
         let count = offline.count + missing.count + unreadable.count
-        guard count > 0 else { return nil }
         var lines: [String] = []
+        if !lostExtras.isEmpty {
+            lines.append((lostExtras.count == 1 ? "This extra couldn't be found and was taken off its disc: "
+                                                : "These extras couldn't be found and were taken off their discs: ")
+                         + lostExtras.joined(separator: ", ") + ".")
+        }
+        guard count > 0 || !lines.isEmpty else { return nil }
         if !offline.isEmpty {
             lines.append((offline.count == 1 ? "This master is on a drive that isn't connected: "
                                               : "These masters are on a drive that isn't connected: ")
@@ -571,7 +795,9 @@ final class EncodeCoordinator: ObservableObject {
                          + missing.joined(separator: ", ") + ".")
         }
         lines += unreadable
-        return (count == 1 ? "1 disc wasn't restored" : "\(count) discs weren't restored",
+        let title = count == 0 ? "Some extras weren't restored"
+            : count == 1 ? "1 disc wasn't restored" : "\(count) discs weren't restored"
+        return (title,
                 lines.joined(separator: "\n\n"))
     }
 
@@ -585,13 +811,6 @@ final class EncodeCoordinator: ObservableObject {
     }
 
     // MARK: - Helpers
-
-    private func mutateEditable(_ id: UUID, _ block: (inout EncodeJob) -> Void) {
-        mutateJob(id: id) {
-            guard $0.status.isEditable else { return }
-            block(&$0)
-        }
-    }
 
     private func mutateJob(id: UUID, _ block: (inout EncodeJob) -> Void) {
         if let idx = jobs.firstIndex(where: { $0.id == id }) {
