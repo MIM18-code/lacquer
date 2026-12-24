@@ -59,6 +59,8 @@ struct PlannedPage: Sendable {
         case main
         /// `index` counts from 0; `firstChapter` is the chapter in the first tile.
         case scenes(index: Int, of: Int, firstChapter: Int, count: Int)
+        /// `firstExtra` is the extra in the page's first tile or row.
+        case extras(index: Int, of: Int, firstExtra: Int, count: Int)
     }
     var kind: Kind
     var buttons: [PlannedButton]
