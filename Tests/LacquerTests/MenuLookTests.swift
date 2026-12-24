@@ -81,6 +81,25 @@ final class MenuLookTests: XCTestCase {
         }
         if let art = page.art { XCTAssertTrue(safe.insetBy(dx: -0.5, dy: -0.5).contains(art.rect), "\(what()): title art \(art.rect)", file: file, line: line) }
 
+        // Every arrow goes the way it points. Up and Down leave the row, and
+        // from a tile they find the next tile that way if there is one.
+        func isTile(_ i: Int) -> Bool { page.buttons[i].content.thumb != nil }
+        for (i, n) in page.neighbours.enumerated() {
+            let here = page.buttons[i].rect
+            func rect(_ j: Int) -> CGRect { page.buttons[j].rect }
+            if let j = n.up { XCTAssertLessThanOrEqual(rect(j).maxY, here.minY, "\(what()): Up from \(i) goes to \(j)", file: file, line: line) }
+            if let j = n.down { XCTAssertGreaterThanOrEqual(rect(j).minY, here.maxY, "\(what()): Down from \(i) goes to \(j)", file: file, line: line) }
+            if let j = n.left { XCTAssertLessThan(rect(j).midX, here.midX, "\(what()): Left from \(i) goes to \(j)", file: file, line: line) }
+            if let j = n.right { XCTAssertGreaterThan(rect(j).midX, here.midX, "\(what()): Right from \(i) goes to \(j)", file: file, line: line) }
+            guard isTile(i) else { continue }
+            if page.buttons.indices.contains(where: { isTile($0) && rect($0).maxY <= here.minY }) {
+                XCTAssertTrue(n.up.map(isTile) ?? false, "\(what()): Up from tile \(i) misses the tiles above it", file: file, line: line)
+            }
+            if page.panel != nil, page.buttons.indices.contains(where: { isTile($0) && rect($0).minY >= here.maxY }) {
+                XCTAssertTrue(n.down.map(isTile) ?? false, "\(what()): Down from tile \(i) misses the tiles below it", file: file, line: line)
+            }
+        }
+
         // Any button from any other with the arrows alone.
         for start in page.buttons.indices {
             var reached: Set<Int> = [start], queue = [start]
@@ -124,6 +143,56 @@ final class MenuLookTests: XCTestCase {
                 let plan = MenuPlanner.plan(template: t, content: content(chapters: 14, named: false))
                 for page in plan.pages { assertUsable(page, "\(style) \(word)") }
                 assertTitleClearOfButtons(plan.pages[0], "\(style) \(word)")
+            }
+        }
+    }
+
+    /// Words of different lengths break the bottom row in different places.
+    func testMainMenuPreviousAndNextFitWhateverTheySay() {
+        let words = ["Menu", "Back to the Main Menu", "Earlier Scenes in the Film", String(repeating: "W", count: MenuLabels.maxLength)]
+        for style in MenuStylePreset.allCases {
+            for main in words {
+                for previous in words {
+                    for next in words {
+                        var t = template(style)
+                        t.labels.set(main, for: .mainMenu)
+                        t.labels.set(previous, for: .previous)
+                        t.labels.set(next, for: .next)
+                        // The middle one of three pages has all three.
+                        t.scenePages.columns = 2
+                        t.scenePages.rows = 1
+                        let page = MenuPlanner.plan(template: t, content: content(chapters: 5, extras: 0)).pages[2]
+                        assertUsable(page, "\(style) “\(main)” “\(previous)” “\(next)”")
+                    }
+                }
+            }
+        }
+    }
+
+    /// Names that need one line and names that need two, next to each other
+    /// and over each other, on every size of page.
+    func testTheArrowsWorkAmongNamesOfAnyLength() {
+        let names = ["Dawn", "What the Captain Saw From the Bridge That Night", "The Letter",
+                     "Making Night Ferry: Eleven Nights on the Water", String(repeating: "Wide ", count: 12)]
+        for style in MenuStylePreset.allCases {
+            for font in [nil, "Zapfino"] {
+                for columns in ScenePageSettings.columnRange {
+                    for rows in ScenePageSettings.rowRange {
+                        for (chapters, extras, shift) in [(11, 8, 0), (11, 3, 1), (10, 7, 2), (9, 4, 4)] {
+                            var t = template(style)
+                            t.look.bodyFont = font
+                            t.scenePages.columns = columns
+                            t.scenePages.rows = rows
+                            var c = content(chapters: chapters, extras: extras)
+                            // Not in step with the columns, so short and long meet both ways.
+                            for i in c.chapters.indices { c.chapters[i].name = names[(i * i + shift) % names.count] }
+                            for i in c.extras.indices { c.extras[i].name = names[(i * i + shift) % names.count] }
+                            for (n, page) in MenuPlanner.plan(template: t, content: c).pages.enumerated().dropFirst() {
+                                assertUsable(page, "\(style) \(font ?? "") \(columns)×\(rows), names from \(shift), page \(n)")
+                            }
+                        }
+                    }
+                }
             }
         }
     }
