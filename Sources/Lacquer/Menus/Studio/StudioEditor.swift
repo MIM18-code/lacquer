@@ -48,6 +48,8 @@ struct StudioEditor: View {
             model.filmTracks = job.audioSource
             model.update(inputs, ffmpeg: ffmpeg)
         }
+        .onChange(of: job.audioSource) { model.filmTracks = $0 }
+        .onChange(of: isEditable) { _ in model.editabilityChanged(inputs, ffmpeg: ffmpeg) }
         .onAppear {
             model.section = opening.section
             model.update(inputs, ffmpeg: ffmpeg)
@@ -288,7 +290,7 @@ private struct StudioCaption: View {
                 Label(notice.text, systemImage: (notice.isProblem ? StatusMark.caution : .done).symbol)
                     .labelStyle(NoticeLabel(color: (notice.isProblem ? StatusMark.caution : .done).color))
                     .help(notice.text)
-                if notice.canUndo {
+                if notice.canUndo(coordinator.undoStack) {
                     Button("Undo") {
                         coordinator.undo()
                         model.notice = nil

@@ -143,13 +143,16 @@ struct StyleSection: View {
                 Button("Save Design…") { isSaving = true }
                     .popover(isPresented: $isSaving, arrowEdge: .leading) {
                         NamePopover(title: "Save this look", name: suggestedName, taken: designs.designs.map(\.name), verb: "Save") { name in
-                            attempt { try designs.save(template, as: name) }
-                            model.say("Saved as \(name).")
+                            attempt {
+                                try designs.save(template, as: name)
+                                model.say("Saved as \(name).")
+                            }
                         }
                     }
                 Button("Use on Every Disc") {
                     let spread = edits.useOnEveryDisc()
-                    model.say(spread.message, canUndo: spread.changed > 0, isProblem: spread.changed == 0 && spread.same == 0)
+                    model.say(spread.message, undoing: spread.changed > 0 ? coordinator.undoStack.last?.group : nil,
+                              isProblem: spread.changed == 0 && spread.same == 0)
                 }
                 .disabled(coordinator.jobs.count < 2)
                 .help("Give every waiting disc this look. Each keeps its own title, picture and music, and a disc without a menu gets one.")
