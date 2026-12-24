@@ -181,7 +181,7 @@ final class MenuTests: XCTestCase {
                     let labels = page.buttons.compactMap { b -> String? in
                         if case .text(let s) = b.content { return s } else { return nil }
                     }
-                    XCTAssertEqual(labels.first, "Main menu")
+                    XCTAssertEqual(labels.first, "Main Menu")
                     XCTAssertEqual(labels.contains("Previous"), i > 1)
                     XCTAssertEqual(labels.contains("Next"), i < scenePages)
                     for b in page.buttons {
@@ -272,7 +272,9 @@ final class MenuTests: XCTestCase {
             for n in [6, 13, 40] {
                 for page in plan(style, chapters: n).pages {
                     let nav = page.neighbours
-                    for (i, node) in nav.enumerated() {
+                    // The Sidebar's tiles all lead left into its panel, so
+                    // that move can't have a way back for each.
+                    for (i, node) in nav.enumerated() where style != .sidebar || page.kind == .main {
                         if let r = node.right { XCTAssertEqual(nav[r].left, i, "\(style) right/left asymmetry at \(i)") }
                         if let l = node.left { XCTAssertEqual(nav[l].right, i, "\(style) left/right asymmetry at \(i)") }
                     }
@@ -303,9 +305,9 @@ final class MenuTests: XCTestCase {
         XCTAssertEqual(nav[3].up, 0)
         XCTAssertNil(nav[0].up)
         XCTAssertNil(nav[0].left)
-        // Row 2 leads down to the nav row: Main menu under the left column.
+        // Row 2 leads down to the nav row: Main Menu under the left column.
         XCTAssertEqual(page.buttons[nav[3].down!].action, .goToPage(0))
-        // Main menu then Next along the bottom.
+        // Main Menu then Next along the bottom.
         let mainMenu = 6, next = 7
         XCTAssertEqual(nav[mainMenu].right, next)
         XCTAssertEqual(nav[next].left, mainMenu)
@@ -427,7 +429,7 @@ final class MenuTests: XCTestCase {
         let menu = try await renderer.render(template: t, film: film, chapters: times, hasSubtitles: true)
         XCTAssertEqual(menu.pages.count, 3)
         XCTAssertEqual(menu.pages[0].background.width, 1920)
-        XCTAssertEqual(menu.pages[1].buttons.count, 8)   // 6 tiles, Main menu, Next
+        XCTAssertEqual(menu.pages[1].buttons.count, 8)   // 6 tiles, Main Menu, Next
         XCTAssertLessThanOrEqual(MenuPalette.colorCount(of: menu, page: 1), MenuPalette.maxEntries)
 
         // A single page on its own matches the full render's shape.
