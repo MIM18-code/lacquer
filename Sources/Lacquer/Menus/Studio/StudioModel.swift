@@ -331,14 +331,19 @@ final class StudioModel: ObservableObject {
         return MenuPlanner.plan(template: template, content: inputs.content).placement
     }
 
+    /// What's on the disc for the menu to show.
+    var content: MenuContent { inputs?.content ?? MenuContent() }
+
     // MARK: Moving picture
 
     var filmTracks: AudioSource = .silence
 
     var motionRequest: MotionPreview.Request? {
-        guard let inputs, let ffmpeg, let shown, inputs.template.loops else { return nil }
-        return MotionPreview.Request(page: shown.page, loopSeconds: inputs.template.clampedLoopSeconds,
-                                     sound: inputs.template.sound(film: inputs.film, tracks: filmTracks), ffmpeg: ffmpeg)
+        guard let inputs, let ffmpeg, let shown else { return nil }
+        let sound = inputs.template.sound(film: inputs.film, tracks: filmTracks)
+        // Only the main page moves, so a silent menu has nothing to play on the others.
+        guard shown.page.motion != nil || sound != nil else { return nil }
+        return MotionPreview.Request(page: shown.page, loopSeconds: inputs.template.clampedLoopSeconds, sound: sound, ffmpeg: ffmpeg)
     }
 
     func togglePlayback() {

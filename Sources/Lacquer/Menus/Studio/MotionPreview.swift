@@ -11,7 +11,8 @@ extension MenuTemplate {
             return MenuSound(source: URL(fileURLWithPath: path), start: start, volume: musicVolume)
         case .background:
             switch background {
-            case .filmClip(let start): return MenuSound(source: film, start: start, volume: musicVolume, tracks: tracks)
+            case .filmClip(let start):
+                return tracks == .silence ? nil : MenuSound(source: film, start: start, volume: musicVolume, tracks: tracks)
             case .videoFile(let path, let start):
                 return MenuSound(source: URL(fileURLWithPath: path), start: start, volume: musicVolume)
             case .filmFrame, .imageFile: return nil

@@ -118,11 +118,12 @@ enum MenuWords {
         }
     }
 
-    static func label(of button: PlannedButton) -> String {
-        switch button.content {
-        case .text(let text): return text
-        case .scene(_, _, let scene, let time): return time.map { "\(scene), \($0)" } ?? scene
-        }
+    static func label(of button: PlannedButton, content: MenuContent) -> String {
+        if case .text(let text) = button.content { return text }
+        if case .scene(_, _, let scene, let time) = button.content { return time.map { "\(scene), \($0)" } ?? scene }
+        // A picture of an extra is told by what it plays.
+        if case .playExtra(let n) = button.action, content.extras.indices.contains(n) { return content.extras[n].name }
+        return "Picture"
     }
 
     /// What pressing OK on a button does.

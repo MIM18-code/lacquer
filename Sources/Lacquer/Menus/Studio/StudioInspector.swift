@@ -232,7 +232,7 @@ struct PagesSection: View {
                         }
                         .pickerStyle(.segmented).labelsHidden().fixedSize()
                     }
-                    Toggle("Show times after the names", isOn: edits.binding(\.scenePages.showTimes, "Change Page Layout"))
+                    Toggle("Show times with the names", isOn: edits.binding(\.scenePages.showTimes, "Change Page Layout"))
                     InspectorNote(pageCountText)
                 }
             }

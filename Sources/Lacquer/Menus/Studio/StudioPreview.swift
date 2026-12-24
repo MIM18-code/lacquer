@@ -35,7 +35,7 @@ struct StudioPreview: View {
                 } else {
                     targets(scale)
                     if let playing = model.remote.playing, let job = edits.job {
-                        PlayingScreen(playing: playing, job: job, content: model.inputs?.content ?? MenuContent(),
+                        PlayingScreen(playing: playing, job: job, content: model.content,
                                       onEnd: model.finishPlaying, onTopMenu: { model.press(.topMenu) })
                     }
                 }
@@ -199,9 +199,9 @@ struct StudioPreview: View {
                 }
                 .offset(x: button.rect.minX * scale, y: button.rect.minY * scale)
                 .accessibilityElement()
-                .accessibilityLabel(MenuWords.label(of: button))
+                .accessibilityLabel(MenuWords.label(of: button, content: model.content))
                 .accessibilityHint(model.plan.map {
-                    MenuWords.describe(button.action, plan: $0, content: model.inputs?.content ?? MenuContent())
+                    MenuWords.describe(button.action, plan: $0, content: model.content)
                 } ?? "")
                 .accessibilityAddTraits(i == model.remote.selected ? [.isButton, .isSelected] : .isButton)
                 .accessibilityAction {
@@ -251,14 +251,14 @@ struct StudioPreview: View {
         let name = MenuWords.name(of: page.kind) + " page"
         if model.mode == .tryIt {
             if let playing = model.remote.playing {
-                return MenuWords.describe(playing, content: model.inputs?.content ?? MenuContent())
+                return MenuWords.describe(playing, content: model.content)
             }
             let selected = page.buttons.indices.contains(model.remote.selected)
-                ? MenuWords.label(of: page.buttons[model.remote.selected]) : "Nothing"
+                ? MenuWords.label(of: page.buttons[model.remote.selected], content: model.content) : "Nothing"
             return "\(name). \(selected) is selected."
         }
         let title = edits.template.title
-        let buttons = page.buttons.map(MenuWords.label).joined(separator: ", ")
+        let buttons = page.buttons.map { MenuWords.label(of: $0, content: model.content) }.joined(separator: ", ")
         return "\(name). \(page.kind == .main && !title.isEmpty ? "Title: \(title). " : "")Buttons: \(buttons)."
     }
 
@@ -338,7 +338,7 @@ private struct PictureTextField: View {
                 .background(Color.black.opacity(0.85))
                 .overlay(Rectangle().strokeBorder(LacquerStyle.lacquerBright, lineWidth: 1.5))
                 .environment(\.colorScheme, .dark)
-                .offset(x: line.x * scale - 6, y: line.top * scale - 3)
+                .offset(x: line.x * scale - 6, y: line.bounds.minY * scale - 3)
                 .onAppear {
                     place = line
                     isFocused = true

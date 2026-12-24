@@ -88,11 +88,10 @@ struct TextSection: View {
     }
 
     private func standardFamily(_ path: KeyPath<MenuStyle, MenuFont>) -> String {
-        switch MenuStyle.style(for: template.style)[keyPath: path].face {
-        case .named(let name): return NSFont(name: name, size: 12)?.familyName ?? name
-        case .serif: return "New York"
-        case .system: return "San Francisco"
-        }
+        let name = CTFontCopyFamilyName(MenuStyle.style(for: template.style)[keyPath: path].ctFont()) as String
+        // The system's own fonts have names that aren't for showing.
+        guard name.hasPrefix(".") else { return name }
+        return name.contains("NewYork") || name.contains("New York") ? "New York" : "San Francisco"
     }
 
     // MARK: Wording

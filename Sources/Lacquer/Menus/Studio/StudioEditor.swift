@@ -160,7 +160,9 @@ private struct StudioBar: View {
                 Label(motion.isActive ? "Stop" : "Play", systemImage: motion.isActive ? "stop.fill" : "play.fill")
             }
             .disabled(model.motionRequest == nil)
-            .help(motion.isActive ? "Go back to the still picture" : "Play this page with its moving background and music")
+            .help(motion.isActive ? "Go back to the still picture"
+                  : model.motionRequest == nil ? "Nothing on this page moves. Open the main page to play it."
+                  : "Play this page with its moving background and music")
         }
     }
 }
@@ -314,7 +316,7 @@ private struct StudioCaption: View {
             if model.remote.playing != nil { return "Top Menu brings the menu back, as on a player." }
             guard page.buttons.indices.contains(model.remote.selected) else { return "" }
             let button = page.buttons[model.remote.selected]
-            return "\(MenuWords.label(of: button)): \(MenuWords.describe(button.action, plan: plan, content: model.inputs?.content ?? MenuContent()))"
+            return "\(MenuWords.label(of: button, content: model.content)): \(MenuWords.describe(button.action, plan: plan, content: model.content))"
         }
         guard isEditable else { return "Try It still works." }
         switch model.pageIndex == 0 ? model.selection : nil {
