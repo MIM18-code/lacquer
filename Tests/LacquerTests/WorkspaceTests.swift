@@ -57,8 +57,9 @@ final class WorkspaceTests: XCTestCase {
 
     func testAWarningMarksTheLineAndExplainsItself() {
         let long = line(film(duration: 22_200))
+        XCTAssertEqual(long.text, "Compression may show")
         XCTAssertEqual(long.mark, .caution)
-        XCTAssertTrue(long.detail?.contains("kbps") ?? false)
+        XCTAssertTrue(long.detail?.contains("Mbps to fit BD-25") ?? false, long.detail ?? "none")
         let tooLong = line(film(duration: 140_000))
         XCTAssertEqual(tooLong.text, "Won't fit on BD-25")
         XCTAssertEqual(tooLong.mark, .blocked)
@@ -193,8 +194,11 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(c.undoStack.last?.name, "Add Menu")
         c.apply(.useBD50, to: job.id)
         XCTAssertEqual(c.settings.discSize, .bd50)
-        XCTAssertEqual(c.undoStack.count, 1)
         XCTAssertFalse(c.plan(for: c.jobs[0]).warnings.contains { $0.level > .info })
+        c.undo()
+        XCTAssertEqual(c.settings.discSize, .bd25)
+        XCTAssertNotNil(c.jobs[0].menu)
+        c.redo()
         c.apply(.reviewExtras, to: job.id)
         XCTAssertEqual(c.tab, .extras)
         XCTAssertEqual(c.jobs[0].extras.count, 1)

@@ -51,8 +51,8 @@ Branch `feature/menu-studio`. A new window, a menu studio, a chapter editor and 
 
 **What's new**
 
-- **Window:** discs on the left, the chosen disc on the right in four tabs (Disc, Chapters, Menu, Extras). A capacity bar shows what fills the disc, and warnings carry a button that fixes them. Undo covers every change to a disc, but not the Every Disc settings.
-- **Menu studio:** three more styles (Marquee, Sidebar, Poster), fonts, colours, title art, dragging with snapping inside the title-safe area, button wording, six other languages, saved designs, and Try It with an on-screen remote that follows the same navigation the disc gets.
+- **Window:** discs on the left, the chosen disc on the right in four tabs (Disc, Chapters, Menu, Extras). A capacity bar shows what fills the disc, and warnings carry a button that fixes them. Undo covers every change to a disc and the settings all discs share.
+- **Menu studio:** three more styles (Marquee, Sidebar, Poster), fonts, colors, title art, dragging with snapping inside the title-safe area, button wording, six other languages, saved designs, and Try It with an on-screen remote that follows the same navigation the disc gets.
 - **Menus on disc:** moving backgrounds with a dissolve at the loop point, menu music, extras pages, and extras that come back to the page they were started from.
 - **Chapters:** marks made while the film plays, names, a menu frame for each, and import from pasted times, Resolve EDL, Premiere CSV or the file's own chapters.
 - **CLI:** `--extra`, `--menu-template`, `--chapters-file`.
@@ -143,5 +143,5 @@ Release steps: bump `app.env`, build the DMG and source archive, and put ``SHA-2
 - Several audio and subtitle tracks (commentary, a second language), and a setup page in the menu to pick them.
 - LPCM 5.1/7.1 audio as a lossless option.
 - Burning a disc from the app.
-- Duplicate a disc in the list; undo for the Every Disc settings.
+- Duplicate a disc in the list.
 - Two-pass progress weighting is per stage, not per CPU time.
