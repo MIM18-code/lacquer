@@ -94,7 +94,6 @@ struct HDMVMenuAuthor {
             throw MenuError.invalid("first page \(menu.firstPage + 1) doesn't exist")
         }
         let first = menuObject(page: menu.firstPage)
-        let loops = menu.loopSeconds > 0
         /// [extra] → the buttons that play it.
         var callers = [[(page: Int, button: Int)]](repeating: [], count: extras)
 
@@ -120,7 +119,8 @@ struct HDMVMenuAuthor {
             guard page.buttons.indices.contains(page.defaultButton) else {
                 throw MenuError.invalid("page \(p + 1)'s default button doesn't exist")
             }
-            objects.append(MovieObject(commands: show(page: p, button: page.defaultButton, loops: loops)))
+            objects.append(MovieObject(commands: show(page: p, button: page.defaultButton,
+                                                      loops: menu.loopSeconds > 0)))
             var pageCommands: [[NavCommand]] = []
             var pageNeighbours: [[Int]] = []
             for (b, button) in page.buttons.enumerated() {
@@ -171,7 +171,9 @@ struct HDMVMenuAuthor {
             for (k, caller) in buttons.enumerated() {
                 let line = backStart + back.count
                 play += [.ifEqual(register: callerRegister, value: k + 1), .goto(line)]
-                back += show(page: caller.page, button: caller.button, loops: loops, at: line)
+                // Also with a still menu, which would otherwise run on into
+                // the next caller's page if a player ever left the still.
+                back += show(page: caller.page, button: caller.button, loops: true, at: line)
             }
             titles.append(IndexTable.Entry(movieObject: objects.count, interactive: false))
             objects.append(MovieObject(commands: play + [.jumpObject(first)] + back))

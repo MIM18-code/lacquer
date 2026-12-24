@@ -352,7 +352,11 @@ struct BDMVAuthor {
             muxOpts += " --mplsOffset=\(number) --m2tsOffset=\(number)"
         }
         if !chapters.isEmpty && bluRayMode {
-            let formatted = chapters.map { Self.formatChapterTime($0) }.joined(separator: ";")
+            // tsMuxeR turns the time into 45 kHz ticks and rounds down, so
+            // about one time in twelve lands a tick early (1.001 s becomes
+            // 45044, not 45045) and players then start at the keyframe
+            // before the chapter. Ten microseconds more absorbs that.
+            let formatted = chapters.map { Self.formatChapterTime($0) + "01" }.joined(separator: ";")
             muxOpts += " --custom-chapters=\(formatted)"
         }
         var lines = [

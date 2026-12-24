@@ -5,12 +5,14 @@ import Foundation
 /// A plain two-level menu drawn with CoreGraphics, for `--menu-demo` and the
 /// libbluray check: a main page (Play, Scenes, and Subtitles On/Off when
 /// the film has subtitles) and scene pages of up to eight chapter buttons
-/// with Back and, when there are more chapters, Next.
+/// with Back and, when there are more chapters, Next. With extras, an
+/// Extras page lists the first eight, and the main page also plays the first
+/// one, so the check sees one extra come back to two different pages.
 enum MenuDemo {
     static let frame = CGSize(width: 1920, height: 1080)
     static let chaptersPerPage = 8
 
-    static func make(title: String, chapterTimes: [Double], subtitles: Bool) -> DiscMenu {
+    static func make(title: String, chapterTimes: [Double], subtitles: Bool, extras: [String] = []) -> DiscMenu {
         let chapters = chapterTimes.isEmpty ? [0] : chapterTimes
         let scenePageCount = (chapters.count + chaptersPerPage - 1) / chaptersPerPage
 
@@ -21,8 +23,12 @@ enum MenuDemo {
             labels += ["Subtitles On", "Subtitles Off"]
             actions += [.setSubtitles(on: true), .setSubtitles(on: false)]
         }
+        if let first = extras.first {
+            labels += ["Extras", first]
+            actions += [.goToPage(1 + scenePageCount), .playExtra(0)]
+        }
         let mainRects = labels.indices.map { i in
-            CGRect(x: 160, y: 520 + CGFloat(i) * 120, width: 520, height: 96)
+            CGRect(x: 160 + CGFloat(i / 4) * 560, y: 520 + CGFloat(i % 4) * 120, width: 520, height: 96)
         }
         var mainButtons = buttons(rects: mainRects, labels: labels, actions: actions, style: .list)
         link(&mainButtons)
@@ -53,6 +59,16 @@ enum MenuDemo {
             link(&sceneButtons)
             let heading = scenePageCount > 1 ? "Scenes \(s + 1) of \(scenePageCount)" : "Scenes"
             pages.append(MenuPage(background: background(title: title, subtitle: heading), buttons: sceneButtons))
+        }
+        if !extras.isEmpty {
+            let shown = extras.prefix(chaptersPerPage)
+            let rects = shown.indices.map { n in
+                CGRect(x: 160 + CGFloat(n % 2) * 800, y: 340 + CGFloat(n / 2) * 120, width: 760, height: 96)
+            } + [CGRect(x: 160, y: 860, width: 300, height: 96)]
+            var extraButtons = buttons(rects: rects, labels: shown + ["Back"],
+                                       actions: shown.indices.map { .playExtra($0) } + [.goToPage(0)], style: .tile)
+            link(&extraButtons)
+            pages.append(MenuPage(background: background(title: title, subtitle: "Extras"), buttons: extraButtons))
         }
         return DiscMenu(pages: pages)
     }

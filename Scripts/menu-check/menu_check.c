@@ -12,9 +12,15 @@
  *   - every button does what its action says: playFilm starts the film at
  *     0 s in chapter 1, playChapter(n) starts chapter n+1 at its time,
  *     goToPage(q) opens page q, setSubtitles keeps the menu up and the film
- *     then plays with subtitle stream 1 shown or hidden;
- * and Top Menu from the film returns to the first page, and the selection
- * survives the menu clip looping (or a still menu holds).
+ *     then plays with subtitle stream 1 shown or hidden, playExtra(n) starts
+ *     title 2+n from its beginning, and when the extra ends the page it was
+ *     started from is back with that button selected;
+ * and Top Menu from the film, and from inside every extra, returns to the
+ * first page, and the selection survives the menu clip looping (or a still
+ * menu holds). Every extra has to be reachable from some button.
+ *
+ * A page's clip can be a still or moving, silent or with sound: nothing here
+ * depends on how long it runs, and it may start over during any check.
  *
  * Rapid presses: libbluray runs a button's commands on the next read, and a
  * second activation before that replaces them. VLC doesn't read while
@@ -134,9 +140,17 @@ typedef struct {
 } Page;
 
 typedef struct {
-    int film, first, loops, subs, npages, nchapters;
+    int playlist;
+    double duration;
+    char name[64];
+    int tried;            /* a button for it was pressed */
+} Extra;
+
+typedef struct {
+    int film, first, loops, subs, npages, nchapters, nextras;
     double chapters[512];
     Page *pages;
+    Extra *extras;
 } Map;
 
 static int load_map(const char *path, Map *m)
@@ -159,6 +173,15 @@ static int load_map(const char *path, Map *m)
     J *ch = jget(root, "chapters");
     m->nchapters = ch ? ch->n : 0;
     for (int i = 0; i < m->nchapters && i < 512; i++) m->chapters[i] = ch->items[i]->num;
+    J *ex = jget(root, "extras");
+    m->nextras = ex ? ex->n : 0;
+    m->extras = calloc((size_t)m->nextras + 1, sizeof(Extra));
+    for (int i = 0; i < m->nextras; i++) {
+        m->extras[i].playlist = (int)jnum(ex->items[i], "playlist", 0);
+        m->extras[i].duration = jnum(ex->items[i], "duration", 0);
+        J *name = jget(ex->items[i], "name");
+        snprintf(m->extras[i].name, sizeof m->extras[i].name, "%s", name && name->str ? name->str : "");
+    }
     J *pages = jget(root, "pages");
     if (!pages || pages->type != J_ARR) return 0;
     m->npages = pages->n;
@@ -334,16 +357,19 @@ static int page_ready(int starts)
         && drawn_buttons(pg, &strays) == pg->n;
 }
 static int film_started(int starts) { return c.playlist_starts > starts && c.playlist == m.film; }
+static int g_playlist;
+static int playlist_started(int starts) { return c.playlist_starts > starts && c.playlist == g_playlist; }
 static int on_chapter(int ch) { return c.playlist == m.film && c.chapter == ch; }
 static int new_playlist(int starts) { return c.playlist_starts > starts; }
 static int never(int arg) { (void)arg; return 0; }
 
 /* Waits after an action for page p to open and draw. */
-static int wait_page(int p, int starts)
+static int wait_page_within(int p, int starts, int max_blocks)
 {
     g_wait_page = p;
-    return pump(6000, page_ready, starts);
+    return pump(max_blocks, page_ready, starts);
 }
+static int wait_page(int p, int starts) { return wait_page_within(p, starts, 6000); }
 
 /* ------------------------------------------------------- navigation */
 
@@ -395,6 +421,17 @@ static int page_path(int target, int *hop_page, int *hop_button)
         t = hop_button[i]; hop_button[i] = hop_button[n - 1 - i]; hop_button[n - 1 - i] = t;
     }
     return n;
+}
+
+/* Reads on for a moment. True if page pg is still up afterwards with button b
+ * selected, also when its clip starts over meanwhile. */
+static int stays(int p, int b)
+{
+    const Page *pg = &m.pages[p];
+    int starts = c.playlist_starts;
+    pump(30, new_playlist, starts);
+    if (c.playlist_starts != starts && !(m.loops && wait_page(p, starts))) return 0;
+    return c.playlist == pg->playlist && selected(pg) == b;
 }
 
 /* Top Menu, then through goToPage buttons to page p. */
@@ -516,6 +553,49 @@ static void check_hold(int p)
     open_page(p);
 }
 
+/* An extra's button has just been pressed. */
+static void check_extra(int p, int b, int activated, int starts)
+{
+    int n = m.pages[p].b[b].value;
+    if (n < 0 || n >= m.nextras) {
+        check(0, "page %d button %d plays extra %d, but the map has %d", p + 1, b, n + 1, m.nextras);
+        return;
+    }
+    Extra *ex = &m.extras[n];
+    ex->tried = 1;
+    g_playlist = ex->playlist;
+    int ok = pump(6000, playlist_started, starts);
+    pump(60, never, 0);
+    double t = bd_tell_time(bd) / 90000.0;
+    check(activated && ok && c.title == 2 + n && t < 1.0,
+          "page %d button %d (playExtra %s): %s, title %d (want %d), playlist %05d (want %05d) at %.2f s",
+          p + 1, b, ex->name, activated ? "drawn activated" : "NOT drawn activated",
+          c.title, 2 + n, c.playlist, ex->playlist, t);
+    if (!ok) return;
+
+    /* To just before its end, then let it run out. */
+    starts = c.playlist_starts;
+    clear_log();
+    if (ex->duration > 3) bd_seek_time(bd, (uint64_t)((ex->duration - 2) * 90000));
+    int back = wait_page_within(p, starts, 60000);
+    check(back && selected(&m.pages[p]) == b,
+          "page %d button %d: after “%s” ends, page %d is back with button %d selected (playlist %05d, button %d)",
+          p + 1, b, ex->name, p + 1, b, c.playlist, selected(&m.pages[p]));
+
+    /* Top Menu from inside it. */
+    if (!open_page(p) || !select_button(&m.pages[p], b)) { check(0, "page %d didn't open again", p + 1); return; }
+    starts = c.playlist_starts;
+    key(BD_VK_ENTER, "ENTER");
+    ok = pump(6000, playlist_started, starts);
+    pump(60, never, 0);
+    starts = c.playlist_starts;
+    clear_log();
+    bd_menu_call(bd, -1);
+    ok = ok && wait_page(m.first, starts);
+    check(ok && selected(&m.pages[m.first]) == m.pages[m.first].def,
+          "Top Menu during “%s” opens page %d", ex->name, m.first + 1);
+}
+
 static void check_action(int p, int b)
 {
     const Page *pg = &m.pages[p];
@@ -547,8 +627,7 @@ static void check_action(int p, int b)
         else check(0, "page %d button %d (goToPage %d): page %d didn't open", p + 1, b, q + 1, q + 1);
     } else if (!strcmp(bt->action, "setSubtitles")) {
         int on = bt->value;
-        pump(30, new_playlist, starts);
-        int stayed = c.playlist_starts == starts && c.playlist == pg->playlist && selected(pg) == b;
+        int stayed = stays(p, b);
         int fp, fb, ok = find_play(&fp, &fb) && open_page(fp) && select_button(&m.pages[fp], fb);
         if (ok) {
             starts = c.playlist_starts;
@@ -593,6 +672,8 @@ static void check_action(int p, int b)
                   "page %d button %d (setSubtitles %s) then Play before the player reads: the film plays with subtitles %s",
                   p + 1, b, on ? "on" : "off", c.pg_enabled ? "shown" : "hidden");
         }
+    } else if (!strcmp(bt->action, "playExtra")) {
+        check_extra(p, b, activated, starts);
     } else {
         check(0, "page %d button %d: unknown action %s", p + 1, b, bt->action);
     }
@@ -621,8 +702,16 @@ int main(int argc, char **argv)
     check(bd != NULL, "libbluray opens %s", disc);
     if (!bd) return 1;
     const BLURAY_DISC_INFO *info = bd_get_disc_info(bd);
-    check(info && info->first_play_supported && info->top_menu_supported && info->num_hdmv_titles == 1,
-          "index.bdmv has First Play, Top Menu and one HDMV title");
+    check(info && info->first_play_supported && info->top_menu_supported && info->num_hdmv_titles == 1u + (unsigned)m.nextras,
+          "index.bdmv has First Play, Top Menu and %d HDMV title(s)", 1 + m.nextras);
+    for (int n = 0; n < m.nextras; n++) {
+        BLURAY_TITLE_INFO *ti = bd_get_playlist_info(bd, (uint32_t)m.extras[n].playlist, 0);
+        double d = ti ? ti->duration / 90000.0 : 0;
+        check(ti && d > m.extras[n].duration - 0.5 && d < m.extras[n].duration + 0.5,
+              "extra %d “%s”: playlist %05d runs %.2f s (want %.2f s)",
+              n + 1, m.extras[n].name, m.extras[n].playlist, d, m.extras[n].duration);
+        if (ti) bd_free_title_info(ti);
+    }
     bd_register_overlay_proc(bd, NULL, overlay_cb);
 
     /* First Play opens the first page. */
@@ -657,6 +746,8 @@ int main(int argc, char **argv)
         check_edges(p);
         for (int b = 0; b < m.pages[p].n; b++) check_action(p, b);
     }
+    for (int n = 0; n < m.nextras; n++)
+        check(m.extras[n].tried, "a button on the menu plays extra %d “%s”", n + 1, m.extras[n].name);
 
 done:
     bd_close(bd);

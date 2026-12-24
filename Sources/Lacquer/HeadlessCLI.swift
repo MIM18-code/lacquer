@@ -7,28 +7,38 @@ enum HeadlessCLI {
     usage: --headless --input FILE [--output-dir DIR] [--mode bdmv|iso|m2ts]
            [--disc bd25|bd50] [--standard auto|1080p23.976|1080p24|1080i29.97|1080i25|720p59.94|720p50|720p23.976|720p24]
            [--audio auto|N|mono5.1|mono5.1-film|monostereo|silence] [--audio-kbps 448|640]
-           [--one-pass] [--chapters none|5|10|"00:00,05:30"] [--srt FILE] [--srt-lang eng]
-           [--menu fullFrame|titleCard|typographic [--menu-title TEXT] [--menu-subtitle TEXT]]
+           [--one-pass] [--chapters none|5|10|"00:00,05:30" | --chapters-file FILE]
+           [--srt FILE] [--srt-lang eng] [--extra PATH[=NAME]]...
+           [--menu STYLE] [--menu-template FILE.json] [--menu-title TEXT] [--menu-subtitle TEXT]
            [--menu-demo [--menu-loop SECONDS]] [--plan-only]
            --headless --iso-from BDMV_FOLDER --output FILE.iso [--label NAME]
 
-    --menu designs a menu in one of the three styles, with a still from the
-    film as the background, exactly as the app's menu designer would;
-    --menu-demo adds a generated menu (Play, Scenes, Subtitles) to the disc;
+    --menu designs a menu with a still from the film as the background, as the
+    app would. STYLE is \(MenuStylePreset.allCases.map(\.rawValue).joined(separator: ", ")).
+    --menu-template takes the whole design from a MenuTemplate as JSON: any
+    look, a moving background, music. What the file leaves out is as the app
+    suggests for the film; --menu, --menu-title and --menu-subtitle go on top.
+    --menu-demo adds a plain generated menu (Play, Scenes, Subtitles, Extras);
     --menu-loop 0 makes it a still menu instead of a 30 s loop (600 s at most).
+    --extra puts a trailer or making-of on the disc, reached from the menu.
+    Repeat it for more. NAME is what the menu calls it.
+    --chapters-file reads a JSON array of {"time": SECONDS, "name": TEXT,
+    "frame": SECONDS}, the last two optional, or any chapter list the app can
+    import.
     --iso-from writes an existing BDMV folder as a UDF 2.50 disc image.
     """
 
     static func run(_ args: [String]) async -> Int32 {
         var opts: [String: String] = [:]
         var flags: Set<String> = []
+        var extraArguments: [String] = []
         var i = 0
         while i < args.count {
             let a = args[i]
             if ["--headless", "--one-pass", "--plan-only", "--menu-demo", "--constant-iso-hdr"].contains(a) {
                 flags.insert(a)
             } else if a.hasPrefix("--"), i + 1 < args.count {
-                opts[a] = args[i + 1]
+                if a == "--extra" { extraArguments.append(args[i + 1]) } else { opts[a] = args[i + 1] }
                 i += 1
             } else {
                 return fail("unexpected argument \(a)\n\(usage)", code: 2)
@@ -115,12 +125,37 @@ enum HeadlessCLI {
             subtitle: opts["--srt"].map { URL(fileURLWithPath: $0) },
             subtitleLanguage: opts["--srt-lang"] ?? "eng"
         )
-        if let style = opts["--menu"] {
-            guard let preset = MenuStylePreset(rawValue: style) else {
-                return fail("unknown --menu \(style); use fullFrame, titleCard or typographic", code: 2)
+        if let path = opts["--chapters-file"] {
+            guard opts["--chapters"] == nil else { return fail("use --chapters or --chapters-file, not both", code: 2) }
+            do {
+                request.chapters = try chapters(fromFile: URL(fileURLWithPath: path), info: info)
+            } catch {
+                return fail("can't read chapters from \(path): \(error.localizedDescription)")
             }
+        }
+        for argument in extraArguments {
+            guard let (url, name) = extraFile(argument) else { return fail("no such extra: \(argument)") }
+            do {
+                request.extras.append(DiscExtra(url: url, mediaInfo: try await MediaProbe(ffprobe: tools.ffprobe).probe(url), name: name))
+            } catch {
+                return fail("can't read the extra \(url.path): \(error.localizedDescription)")
+            }
+        }
+        if opts["--menu"] != nil || opts["--menu-template"] != nil {
             var template = MenuTemplate.suggested(forFilm: input, duration: info.duration)
-            template.style = preset
+            if let path = opts["--menu-template"] {
+                do {
+                    template = try Self.template(fromFile: URL(fileURLWithPath: path), over: template)
+                } catch {
+                    return fail("can't read the menu template \(path): \(error)")
+                }
+            }
+            if let style = opts["--menu"] {
+                guard let preset = MenuStylePreset(rawValue: style) else {
+                    return fail("unknown --menu \(style); use \(MenuStylePreset.allCases.map(\.rawValue).joined(separator: ", "))", code: 2)
+                }
+                template.style = preset
+            }
             if let title = opts["--menu-title"] { template.title = title }
             if let subtitle = opts["--menu-subtitle"] { template.subtitle = subtitle }
             request.menuTemplate = template
@@ -128,8 +163,8 @@ enum HeadlessCLI {
         if flags.contains("--menu-demo") {
             request.menu = MenuDemo.make(
                 title: input.deletingPathExtension().lastPathComponent,
-                chapterTimes: settings.chapters.chapterTimes(duration: info.duration),
-                subtitles: request.subtitle != nil)
+                chapterTimes: EncodePlan.make(request, capabilities: caps).chapterTimes,
+                subtitles: request.subtitle != nil, extras: request.extras.map(\.name))
             if let loop = opts["--menu-loop"] {
                 guard let seconds = Double(loop), seconds.isFinite, seconds >= 0,
                       seconds <= HDMVMenuAuthor.maxLoopSeconds else {
@@ -142,6 +177,9 @@ enum HeadlessCLI {
         let plan = EncodePlan.make(request, capabilities: caps)
         print("source: \(info.width)x\(info.height) \(VideoStandard.formatRate(info.frameRate)) fps\(info.sourceIsInterlaced ? " interlaced" : "") \(info.videoCodec) \(formatDuration(info.duration))")
         print("plan: \(standard.shortName) · \(plan.videoBitrate / 1000) kbps video · \(info.label(for: audio)) → AC-3 \(plan.audioBitrateKbps) kbps · ~\(ByteCountFormatter.string(fromByteCount: plan.estimatedBytes, countStyle: .file))")
+        for extra in request.authoredExtras {
+            print("extra: \(extra.name) · \(extra.discStandard.shortName) · \(extra.mediaInfo.label(for: extra.audioSource)) · \(formatDuration(extra.mediaInfo.duration))")
+        }
         if let template = request.menuTemplate {
             print("menu: \(template.style.displayName) design, rendered after the checks")
         }
@@ -168,6 +206,47 @@ enum HeadlessCLI {
         } catch {
             return fail(error.localizedDescription)
         }
+    }
+
+    /// Splits `PATH[=NAME]`. A path can have an "=" of its own, so the split
+    /// is where what's before it is a file.
+    static func extraFile(_ argument: String, isFile: (String) -> Bool = FileManager.default.fileExists(atPath:)) -> (URL, String?)? {
+        if isFile(argument) { return (URL(fileURLWithPath: argument), nil) }
+        for at in argument.indices where argument[at] == "=" {
+            let path = String(argument[..<at])
+            guard isFile(path) else { continue }
+            let name = argument[argument.index(after: at)...].trimmingCharacters(in: .whitespaces)
+            return (URL(fileURLWithPath: path), name.isEmpty ? nil : name)
+        }
+        return nil
+    }
+
+    /// The template in a JSON file, with `base` filling in the fields it
+    /// leaves out.
+    static func template(fromFile file: URL, over base: MenuTemplate) throws -> MenuTemplate {
+        guard let own = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any],
+              let fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(base)) as? [String: Any] else {
+            throw CocoaError(.propertyListReadCorrupt)
+        }
+        let merged = try JSONSerialization.data(withJSONObject: fields.merging(own) { $1 })
+        return try JSONDecoder().decode(MenuTemplate.self, from: merged)
+    }
+
+    private struct ChapterEntry: Decodable {
+        var time: Double
+        var name: String?
+        var frame: Double?
+    }
+
+    /// Chapters from a JSON array, or from any text the app can import.
+    static func chapters(fromFile file: URL, info: MediaInfo) throws -> [DiscChapter] {
+        let data = try Data(contentsOf: file)
+        if (try? JSONSerialization.jsonObject(with: data)) is [Any] {
+            return try JSONDecoder().decode([ChapterEntry].self, from: data)
+                .map { DiscChapter(time: $0.time, name: $0.name ?? "", frame: $0.frame) }
+        }
+        return try ChapterImport.parse(SubtitlePrep.utf8Text(from: data) ?? "",
+                                       frameRate: info.frameRate, duration: info.duration)
     }
 
     private static func fail(_ message: String, code: Int32 = 1) -> Int32 {

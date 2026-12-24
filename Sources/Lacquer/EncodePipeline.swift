@@ -106,8 +106,10 @@ struct EncodePlan: Equatable, Sendable {
                 c.time = req.standard.frameStart(nearest: c.time)
                 return c
             }
-            // The frame nearest to a time in the film's last instant is one past its end.
-            .filter { $0.time == 0 || $0.time < info.duration - 0.5 / req.standard.frameRateValue }
+            // Nothing plays after a mark in the last half second, and the
+            // picture can end a little before the sound: tsMuxeR leaves out
+            // a mark past it, and the menu's button for it has nowhere to go.
+            .filter { $0.time == 0 || $0.time < info.duration - 0.5 }
             .reduce(into: [DiscChapter]()) { if $0.last?.time != $1.time { $0.append($1) } }
 
         // The film and its extras share the disc at one bitrate, after the
