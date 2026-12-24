@@ -35,6 +35,7 @@ struct WorkspaceCommands: Commands {
             .keyboardShortcut("z", modifiers: [.command, .shift])
             .disabled(redo == .nothing)
         }
+        SidebarCommands()
         CommandGroup(before: .sidebar) {
             ForEach(Array(WorkspaceTab.available.enumerated()), id: \.element) { index, tab in
                 Toggle(tab.title, isOn: Binding(get: { coordinator.tab == tab && selected != nil },

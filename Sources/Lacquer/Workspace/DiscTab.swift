@@ -289,7 +289,7 @@ private struct DoneView: View {
         let check = " Play the first disc all the way through before you make copies."
         switch mode {
         case .bdmvFolder:
-            return "Burn the folder to a blank \(coordinator.settings.discSize.shortName) with Toast or another Blu-ray burning app, and leave the files inside it as they are." + check
+            return "Burn the folder to a blank Blu-ray disc with Toast or another Blu-ray burning app, and leave the files inside it as they are." + check
         case .iso:
             return "Burn the image with an app that writes disc images, or send it to a duplicator." + check
         case .m2tsOnly:

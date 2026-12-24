@@ -325,6 +325,7 @@ struct ExtraFramePicker: View {
             }
         }
         .padding(14)
+        .tint(LacquerStyle.accent)
         .task(id: seconds) {
             try? await Task.sleep(nanoseconds: 90_000_000)
             if !Task.isCancelled { shown = seconds }

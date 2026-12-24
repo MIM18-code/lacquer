@@ -223,7 +223,7 @@ struct DropHint: View {
             .strokeBorder(LacquerStyle.accent, lineWidth: 3)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(LacquerStyle.accent.opacity(0.06))
+                    .fill(Color(nsColor: .textBackgroundColor).opacity(0.8))
             )
             .overlay {
                 Label(text, systemImage: "plus")
