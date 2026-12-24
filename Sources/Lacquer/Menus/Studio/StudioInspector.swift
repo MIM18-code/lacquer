@@ -24,10 +24,17 @@ struct StudioInspector: View {
             ScrollView {
                 Group {
                     switch model.section {
-                    case .style: StyleSection(model: model, job: job, template: template, edits: edits, inputs: inputs, designs: coordinator.designs)
-                    case .background: BackgroundSection(model: model, job: job, template: template, edits: edits)
-                    case .text: TextSection(model: model, template: template, edits: edits)
-                    case .pages: PagesSection(model: model, job: job, template: template, edits: edits, inputs: inputs)
+                    case .style: 
+                        StyleSection(model: model, job: job, template: template, edits: edits, inputs: inputs,
+                                     designs: coordinator.designs)
+                    case .background:
+                        BackgroundSection(model: model, job: job, template: template, edits: edits)
+                            .disabled(!job.status.isEditable)
+                    case .text:
+                        TextSection(model: model, template: template, edits: edits).disabled(!job.status.isEditable)
+                    case .pages:
+                        PagesSection(model: model, job: job, template: template, edits: edits, inputs: inputs)
+                            .disabled(!job.status.isEditable)
                     }
                 }
                 .padding(14)
@@ -94,8 +101,8 @@ struct SliderRow: View {
             HStack(spacing: 6) {
                 Text(title)
                 Spacer(minLength: 4)
-                Text(readout).monospacedDigit().foregroundStyle(.secondary)
                 if let reset { ResetButton(isChanged: isChanged, what: title.lowercased(), action: reset) }
+                Text(readout).monospacedDigit().foregroundStyle(.secondary)
             }
             Slider(value: $value, in: range) { Text(title) }
                 .labelsHidden()
@@ -209,13 +216,17 @@ struct PagesSection: View {
                 Divider()
                 VStack(alignment: .leading, spacing: 10) {
                     InspectorHeading("Page layout")
-                    LabeledContent("Pictures across") {
+                    HStack {
+                        Text("Pictures across")
+                        Spacer()
                         Picker("Pictures across", selection: edits.binding(\.scenePages.columns, "Change Page Layout")) {
                             ForEach(Array(ScenePageSettings.columnRange), id: \.self) { Text("\($0)").tag($0) }
                         }
                         .pickerStyle(.segmented).labelsHidden().fixedSize()
                     }
-                    LabeledContent("Rows") {
+                    HStack {
+                        Text("Rows")
+                        Spacer()
                         Picker("Rows", selection: edits.binding(\.scenePages.rows, "Change Page Layout")) {
                             ForEach(Array(ScenePageSettings.rowRange), id: \.self) { Text("\($0)").tag($0) }
                         }
@@ -241,7 +252,7 @@ struct PagesSection: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 InspectorNote(note)
                 Button(link.0) { coordinator.tab = link.1 }
-                    .buttonStyle(.link)
+                    .buttonStyle(.borderless)
                     .font(.caption)
                     .fixedSize()
             }

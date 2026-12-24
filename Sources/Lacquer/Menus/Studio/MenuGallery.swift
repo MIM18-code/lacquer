@@ -27,18 +27,22 @@ struct MenuGallery: View {
                         }
                     }
                     if !designs.designs.isEmpty {
-                        Text("Your designs").font(.headline)
-                        LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
-                            ForEach(designs.designs) { design in
-                                tile(name: design.name, blurb: "Based on \(design.style.displayName)", template: design.applied(to: start))
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Your designs").font(.headline)
+                            LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
+                                ForEach(designs.designs) { design in
+                                    tile(name: design.name, blurb: "Based on \(design.style.displayName)", template: design.applied(to: start))
+                                }
                             }
                         }
-                        Text("Styles").font(.headline)
                     }
-                    LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
-                        ForEach(MenuStylePreset.allCases) { style in
-                            tile(name: style.displayName, blurb: Self.firstSentence(style.blurb), help: style.blurb,
-                                 template: styled(style))
+                    VStack(alignment: .leading, spacing: 10) {
+                        if !designs.designs.isEmpty { Text("Styles").font(.headline) }
+                        LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
+                            ForEach(MenuStylePreset.allCases) { style in
+                                tile(name: style.displayName, blurb: Self.firstSentence(style.blurb), help: style.blurb,
+                                     template: styled(style))
+                            }
                         }
                     }
                 }

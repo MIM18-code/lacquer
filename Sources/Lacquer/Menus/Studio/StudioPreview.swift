@@ -11,7 +11,8 @@ struct StudioPreview: View {
     var showSafeAreas: Bool
     var onDropFiles: ([URL]) -> Bool
 
-    @State private var isFocused = false
+    /// The keyboard was moved here with Tab; a click shows what it chose instead.
+    @State private var showsFocus = false
     @State private var isDropTarget = false
     @State private var hovered: MenuGroup?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -22,7 +23,7 @@ struct StudioPreview: View {
         GeometryReader { geo in
             let scale = geo.size.width / MenuGeometry.size.width
             ZStack(alignment: .topLeading) {
-                PreviewKeys(requests: model.focusRequests, onKey: handle, onFocus: { isFocused = $0 })
+                PreviewKeys(requests: model.focusRequests, onKey: handle, onFocus: { showsFocus = $0 })
                 picture(size: geo.size, scale: scale)
                 if model.mode == .edit {
                     if showSafeAreas || model.drag != nil { safeAreas(scale) }
@@ -50,8 +51,7 @@ struct StudioPreview: View {
         .background(Color.black)
         .overlay(Rectangle().strokeBorder(Color.primary.opacity(0.15), lineWidth: 0.5).allowsHitTesting(false))
         .overlay {
-            // Only for the keyboard: a click already shows what it chose.
-            if isFocused, model.selection == nil, model.mode == .edit {
+            if showsFocus, model.selection == nil {
                 Rectangle().strokeBorder(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 3).padding(-3)
                     .allowsHitTesting(false)
             }
@@ -418,6 +418,7 @@ struct PreviewKeys: NSViewRepresentable {
     var requests: Int
     /// Returns false for a key it has no use for.
     var onKey: (Key, _ shift: Bool) -> Bool
+    /// Called with true when Tab brought the keyboard here, false when it leaves.
     var onFocus: (Bool) -> Void
 
     final class Coordinator { var seen = 0 }
@@ -430,7 +431,8 @@ struct PreviewKeys: NSViewRepresentable {
         override var canBecomeKeyView: Bool { true }
         // Reported a turn later: focus can move while SwiftUI is updating.
         override func becomeFirstResponder() -> Bool {
-            DispatchQueue.main.async { [weak self] in self?.onFocus(true) }
+            let byTab = NSApp.currentEvent.map { $0.type == .keyDown && $0.keyCode == 48 } ?? false
+            DispatchQueue.main.async { [weak self] in self?.onFocus(byTab) }
             return true
         }
         override func resignFirstResponder() -> Bool {

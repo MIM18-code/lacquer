@@ -102,6 +102,6 @@ enum MenuStudioSnapshots {
         var type = MenuTemplate()
         type.style = .typographic
         type.look.accent = 0xE7C24B
-        _ = try? c.designs.save(type, as: "Shorts programme")
+        _ = try? c.designs.save(type, as: "Shorts Program")
     }
 }

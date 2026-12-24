@@ -15,6 +15,7 @@ struct FontRow: View {
         HStack(spacing: 6) {
             Text(title)
             Spacer(minLength: 4)
+            ResetButton(isChanged: family != nil, what: what) { family = nil }
             Button { isPicking = true } label: {
                 HStack(spacing: 6) {
                     Text(family ?? standard)
@@ -29,7 +30,6 @@ struct FontRow: View {
             .popover(isPresented: $isPicking, arrowEdge: .leading) {
                 FontPicker(standard: standard, family: $family)
             }
-            ResetButton(isChanged: family != nil, what: what) { family = nil }
         }
     }
 }

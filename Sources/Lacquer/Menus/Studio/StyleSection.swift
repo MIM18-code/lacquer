@@ -26,8 +26,9 @@ struct StyleSection: View {
                     }
                 }
             }
+            .disabled(!job.status.isEditable)
             Divider()
-            colours
+            colours.disabled(!job.status.isEditable)
             Divider()
             savedDesigns
         }
@@ -122,6 +123,7 @@ struct StyleSection: View {
                              help: "Use \(design.name). The title, picture and music stay.") {
                             coordinator.applyDesign(design, to: [job.id])
                         }
+                        .disabled(!job.status.isEditable)
                         .contextMenu { manage(design) }
                         .overlay(alignment: .topTrailing) {
                             Menu { manage(design) } label: { Label("Manage \(design.name)", systemImage: "ellipsis.circle.fill") }
@@ -129,7 +131,8 @@ struct StyleSection: View {
                                 .menuIndicator(.hidden)
                                 .labelStyle(.iconOnly)
                                 .fixedSize()
-                                .environment(\.colorScheme, .dark)
+                                .tint(.white)
+                                .shadow(color: .black.opacity(0.6), radius: 1.5)
                                 .padding(6)
                                 .help("Rename or delete")
                         }
@@ -245,6 +248,14 @@ private struct ColourRow: View {
                 Text(title)
                 Spacer()
                 ResetButton(isChanged: value != nil, what: what) { value = nil }
+                Text("Other").foregroundStyle(.secondary).accessibilityHidden(true)
+                ColorPicker("Other \(what)", selection: Binding {
+                    Color(cgColor: (value.map { MenuColor(hex: $0) } ?? standard).cgColor)
+                } set: { value = Self.hex(of: $0) }, supportsOpacity: false)
+                    .labelsHidden()
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous).inset(by: 3))
+                    .padding(.trailing, -4)
+                    .help("Any other colour")
             }
             HStack(spacing: 7) {
                 swatch(standard, isSelected: value == nil, name: "Style default") { value = nil }
@@ -252,12 +263,6 @@ private struct ColourRow: View {
                 ForEach(choices, id: \.self) { hex in
                     swatch(MenuColor(hex: hex), isSelected: value == hex, name: "From the film, \(String(format: "#%06X", hex))") { value = hex }
                 }
-                Spacer(minLength: 0)
-                ColorPicker("Other \(what)", selection: Binding {
-                    Color(cgColor: (value.map { MenuColor(hex: $0) } ?? standard).cgColor)
-                } set: { value = Self.hex(of: $0) }, supportsOpacity: false)
-                    .labelsHidden()
-                    .help("Any other colour")
             }
         }
         .help(help)

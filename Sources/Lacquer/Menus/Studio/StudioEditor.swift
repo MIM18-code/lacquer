@@ -61,10 +61,12 @@ struct StudioEditor: View {
     private var stage: some View {
         VStack(spacing: 8) {
             StudioNotes(job: job, model: model, edits: edits)
-            StudioPreview(model: model, motion: model.motion, edits: edits, isEditable: isEditable,
-                          showSafeAreas: showSafeAreas, onDropFiles: useDropped)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            StudioCaption(model: model, motion: model.motion, edits: edits, isEditable: isEditable)
+            VStack(spacing: 8) {
+                StudioPreview(model: model, motion: model.motion, edits: edits, isEditable: isEditable,
+                              showSafeAreas: showSafeAreas, onDropFiles: useDropped)
+                StudioCaption(model: model, motion: model.motion, edits: edits, isEditable: isEditable)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .padding(.horizontal, 14)
         .padding(.top, 12)
@@ -77,7 +79,6 @@ struct StudioEditor: View {
             RemotePanel(model: model, hasSubtitles: model.plan?.hasSubtitles ?? false)
         } else {
             StudioInspector(model: model, job: job, template: template, edits: edits, inputs: inputs)
-                .disabled(!isEditable)
         }
     }
 
@@ -123,26 +124,21 @@ private struct StudioBar: View {
             Spacer(minLength: 0)
 
             if model.mode == .edit {
-                Toggle(isOn: $showSafeAreas) { Label("TV Safe Area", systemImage: "viewfinder") }
-                    .toggleStyle(.button)
-                    .labelStyle(.iconOnly)
+                BarToggle(title: "TV Safe Area", icon: "viewfinder", isOn: $showSafeAreas)
                     .help("Show the edges some TVs cut off. Text stays inside the inner line.")
                 Menu {
                     Button("Remove Menu", role: .destructive, action: onRemove).disabled(!isEditable)
                 } label: {
-                    Label("More", systemImage: "ellipsis.circle")
+                    Label("More", systemImage: "ellipsis").frame(width: 28, height: 24)
                 }
+                .tint(.secondary)
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .labelStyle(.iconOnly)
                 .fixedSize()
                 .help("Remove the menu. The disc then starts playing by itself.")
-                Toggle(isOn: Binding { !hidesInspector } set: { hidesInspector = !$0 }) {
-                    Label("Inspector", systemImage: "sidebar.right")
-                }
-                .toggleStyle(.button)
-                .labelStyle(.iconOnly)
-                .help(hidesInspector ? "Show the settings beside the preview" : "Hide the settings for a larger preview")
+                BarToggle(title: "Settings", icon: "sidebar.right", isOn: Binding { !hidesInspector } set: { hidesInspector = !$0 })
+                    .help(hidesInspector ? "Show the settings beside the preview" : "Hide the settings for a larger preview")
             }
         }
         .padding(.horizontal, 14)
@@ -169,6 +165,26 @@ private struct StudioBar: View {
     }
 }
 
+/// A quiet icon that shows whether it's on.
+private struct BarToggle: View {
+    let title: String
+    let icon: String
+    @Binding var isOn: Bool
+
+    var body: some View {
+        Button { isOn.toggle() } label: {
+            Label(title, systemImage: icon)
+                .labelStyle(.iconOnly)
+                .foregroundStyle(isOn ? LacquerStyle.accent : .secondary)
+                .frame(width: 28, height: 24)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.primary.opacity(isOn ? 0.08 : 0)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
 // MARK: - Notes over the preview
 
 /// Things that need doing before this menu can go on a disc.
@@ -186,7 +202,12 @@ private struct StudioNotes: View {
             note("An M2TS file has no menu. Make a BDMV folder or ISO to use this one.",
                  icon: "exclamationmark.triangle.fill", tint: .orange)
         }
-        ForEach(model.missing) { file in
+        if model.missing.count > 1 {
+            note("\(model.missing.map(\.name).formatted()) aren't where they were. The disc needs them before it can be made.",
+                 icon: "exclamationmark.triangle.fill", tint: .orange) {
+                Button("Look Again") { model.retry() }.help("Check again, once the drive is connected")
+            }
+        } else if let file = model.missing.first {
             note(text(for: file), icon: "exclamationmark.triangle.fill", tint: .orange) {
                 Button("Look Again") { model.retry() }
                     .help("Check again, once its drive is connected")
@@ -210,7 +231,7 @@ private struct StudioNotes: View {
         case .film: return "\(file.name) isn't where it was. Connect the drive it's on to see its pictures."
         case .background: return "\(file.name) isn't where it was, so a film frame stands in. The disc needs it before it can be made."
         case .titleArt: return "\(file.name) isn't where it was, so the title is shown as text. The disc needs it before it can be made."
-        case .music: return "\(file.name) isn't where it was. The menu has no music until it's back."
+        case .music: return "\(file.name) isn't where it was. The disc needs it before it can be made."
         }
     }
 
@@ -295,7 +316,7 @@ private struct StudioCaption: View {
             let button = page.buttons[model.remote.selected]
             return "\(MenuWords.label(of: button)): \(MenuWords.describe(button.action, plan: plan, content: model.inputs?.content ?? MenuContent()))"
         }
-        guard isEditable else { return "" }
+        guard isEditable else { return "Try It still works." }
         switch model.pageIndex == 0 ? model.selection : nil {
         case .title: return "Drag, or use the arrow keys. Click again to edit the text."
         case .buttons: return "Drag, or use the arrow keys."
@@ -330,7 +351,7 @@ private struct StudioFilmstrip: View {
                     }
                     if let missing = missingPages {
                         Button(missing.title) { coordinator.tab = missing.tab }
-                            .buttonStyle(.link)
+                            .buttonStyle(.borderless)
                             .help(missing.help)
                             .frame(height: 63)
                             .padding(.leading, 4)
