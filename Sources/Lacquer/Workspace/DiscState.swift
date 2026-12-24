@@ -65,6 +65,7 @@ extension EncodeStage {
         case .checking, .idle: return "Checking"
         case .encodingVideo: return "Video"
         case .encodingAudio: return "Audio"
+        case .encodingExtra(let n, let count): return count == 1 ? "Extra" : "Extra \(n) of \(count)"
         case .muxing: return "Authoring"
         case .done: return "Done"
         case .failed: return "Failed"

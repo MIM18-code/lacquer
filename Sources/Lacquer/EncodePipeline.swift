@@ -589,7 +589,7 @@ struct EncodePipeline {
                     .render(template: template, film: req.input, content: MenuContent(
                         chapters: plan.chapters,
                         extras: MenuContent.extras(req.authoredExtras, canTonemap: capabilities.canTonemapHDR),
-                        hasSubtitles: req.subtitle != nil))
+                        hasSubtitles: req.subtitle != nil), filmAudio: req.audio)
                 log.write("Rendered \(req.menu?.pages.count ?? 0) menu pages (\(template.style.displayName))")
             } catch {
                 throw fail("Menu render", error)

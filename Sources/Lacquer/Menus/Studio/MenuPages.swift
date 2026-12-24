@@ -116,7 +116,7 @@ enum MenuDrawing {
 
     /// Draws one page. A background or title picture that can't be opened
     /// is stood in for, so the rest of the page can still be worked on.
-    static func draw(_ key: MenuPageKey, ffmpeg: URL) async throws -> DrawnPage {
+    static func draw(_ key: MenuPageKey, ffmpeg: URL, width: Int = 1920) async throws -> DrawnPage {
         let inputs = key.inputs
         let renderer = renderer(for: inputs, ffmpeg: ffmpeg)
         var template = inputs.template
@@ -128,7 +128,7 @@ enum MenuDrawing {
 
         func render(_ template: MenuTemplate) async throws -> DrawnPage {
             DrawnPage(key: key,
-                      page: try await renderer.renderPage(key.page, template: template, film: inputs.film, content: inputs.content),
+                      page: try await renderer.renderPage(key.page, template: template, film: inputs.film, content: inputs.content, width: width),
                       plan: MenuPlanner.plan(template: template, content: inputs.content))
         }
         do {
@@ -194,7 +194,7 @@ final class MenuThumbnails {
         if let hit = cached(key) { return hit }
         let width = Self.width
         let drawing = Task.detached(priority: .utility) {
-            MenuDrawing.picture(of: try await MenuDrawing.draw(key, ffmpeg: ffmpeg).page, width: width)
+            MenuDrawing.picture(of: try await MenuDrawing.draw(key, ffmpeg: ffmpeg, width: 960).page, width: width)
         }
         let image = try? await withTaskCancellationHandler { try await drawing.value } onCancel: { drawing.cancel() }
         if let image { store(image, for: key) }

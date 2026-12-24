@@ -184,10 +184,28 @@ private struct RunningView: View {
     let job: EncodeJob
     @Environment(\.fixedNow) private var fixedNow
 
-    private static let steps: [(stage: EncodeStage, title: String)] = [
-        (.checking, "Check the film"), (.encodingVideo, "Encode video"),
-        (.encodingAudio, "Encode audio"), (.muxing, "Author the disc")
-    ]
+    /// In the order the pipeline works: extras come before the film.
+    private var steps: [String] {
+        ["Check the film"] + (hasExtras ? [extrasTitle] : []) + ["Encode video", "Encode audio", "Author the disc"]
+    }
+
+    private var hasExtras: Bool { !job.extras.isEmpty && job.menu != nil && job.startedOutputMode != .m2tsOnly }
+
+    private var extrasTitle: String {
+        if case .encodingExtra(let n, let count) = job.stage, count > 1 { return "Encode extra \(n) of \(count)" }
+        return job.extras.count == 1 ? "Encode the extra" : "Encode \(job.extras.count) extras"
+    }
+
+    private var currentStep: Int {
+        let film = hasExtras ? 2 : 1
+        switch job.stage {
+        case .encodingExtra: return 1
+        case .encodingVideo: return film
+        case .encodingAudio: return film + 1
+        case .muxing: return film + 2
+        case .idle, .checking, .done, .failed: return 0
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -207,18 +225,18 @@ private struct RunningView: View {
             }
             ProgressCapsule(fraction: job.progress, height: 10)
             HStack(spacing: 24) {
-                let current = Self.steps.firstIndex { $0.stage == job.stage } ?? 0
-                ForEach(Self.steps.indices, id: \.self) { index in
+                let current = currentStep, steps = steps
+                ForEach(steps.indices, id: \.self) { index in
                     HStack(spacing: 6) {
                         Image(systemName: index < current ? "checkmark.circle.fill" : index == current ? "circle.inset.filled" : "circle")
                             .foregroundStyle(index < current ? AnyShapeStyle(.green)
                                              : index == current ? AnyShapeStyle(LacquerStyle.accent) : AnyShapeStyle(.tertiary))
-                        Text(Self.steps[index].title)
+                        Text(steps[index])
                             .fontWeight(index == current ? .semibold : .regular)
                             .foregroundStyle(index == current ? .primary : .secondary)
                     }
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(Self.steps[index].title)
+                    .accessibilityLabel(steps[index])
                     .accessibilityValue(index < current ? "done" : index == current ? "now" : "still to come")
                 }
             }

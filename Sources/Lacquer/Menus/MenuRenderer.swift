@@ -34,6 +34,7 @@ actor FrameStore {
     /// The film's own, used for every source that doesn't bring its own.
     nonisolated let traits: Traits
     private var probed: [URL: Traits] = [:]
+    private var assumesHD: [URL: Bool] = [:]
     private var pictures: [String: (modified: Date?, image: CGImage)] = [:]
     private var cache: [String: CGImage] = [:]
     private var order: [String] = []
@@ -64,7 +65,8 @@ actor FrameStore {
         if let offline = Self.offline {
             image = offline(film, t, box)
         } else {
-            image = try await Self.grab(ffmpeg: ffmpeg, film: film, at: t, box: box, traits: traits)
+            let untagged = await isUntaggedHD(film)
+            image = try await Self.grab(ffmpeg: ffmpeg, film: film, at: t, box: box, traits: traits, untaggedHD: untagged)
         }
         try Task.checkCancellation()
         cache[key] = image
@@ -100,6 +102,17 @@ actor FrameStore {
         return found
     }
 
+    /// HD with no colour tags is BT.709, but ffmpeg reads it as BT.601.
+    private func isUntaggedHD(_ film: URL) async -> Bool {
+        if let hit = assumesHD[film] { return hit }
+        guard let line = await banner(of: film)?.split(separator: "\n").first(where: { $0.contains("Video:") }) else { return false }
+        let tagged = line.range(of: #"bt709|bt2020|smpte170m|bt470bg|smpte240m|gbr"#, options: .regularExpression) != nil
+        let size = line.range(of: #"\d{3,5}x\d{3,5}"#, options: .regularExpression).map { line[$0].split(separator: "x") }
+        let result = !tagged && (size?.last.flatMap { Int($0) } ?? 0) >= 720
+        assumesHD[film] = result
+        return result
+    }
+
     /// What `ffmpeg -i` says about a file. It exits 1 without an output.
     private func banner(of film: URL) async -> String? {
         do {
@@ -121,15 +134,20 @@ actor FrameStore {
     }
 
     private static func grab(ffmpeg: URL, film: URL, at seconds: Double, box: CGSize,
-                             traits: Traits) async throws -> CGImage {
+                             traits: Traits, untaggedHD: Bool) async throws -> CGImage {
         let out = FileManager.default.temporaryDirectory
             .appendingPathComponent("lacquer-menu-\(UUID().uuidString).png")
         defer { try? FileManager.default.removeItem(at: out) }
         let tonemap = traits.hdrTransfer.map { BluRayEncoder.tonemapFilters(transfer: $0).joined(separator: ",") + "," } ?? ""
         // Deinterlace first, ahead of the tonemap and scaling, so the fields are still intact.
         let deint = traits.deinterlace ? "bwdif=mode=send_frame:parity=auto:deint=all," : ""
-        let filter = deint + tonemap + "scale=w=trunc(iw*sar/2)*2:h=ih,setsar=1,"
-            + "scale=\(Int(box.width)):\(Int(box.height)):force_original_aspect_ratio=decrease:flags=lanczos"
+        let tag = untaggedHD && traits.hdrTransfer == nil ? "setparams=colorspace=bt709," : ""
+        // The picture's values go on the disc as they are. Tagged sRGB, so
+        // nothing converts them again when the PNG is opened. Through gbrp,
+        // because ffmpeg's direct route to rgb24 is a few levels out.
+        let filter = tag + deint + tonemap + "scale=w=trunc(iw*sar/2)*2:h=ih,setsar=1,"
+            + "scale=\(Int(box.width)):\(Int(box.height)):force_original_aspect_ratio=decrease:flags=lanczos,"
+            + "format=gbrp,format=rgb24,setparams=color_primaries=bt709:color_trc=iec61966-2-1"
         do {
             try await ProcessRunner.run(ffmpeg, arguments: [
                 "-hide_banner", "-loglevel", "error", "-y",

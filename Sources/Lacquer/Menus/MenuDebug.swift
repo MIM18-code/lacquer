@@ -6,24 +6,17 @@ import Foundation
 ///
 ///     Lacquer --menu-render FILM OUTDIR [--chapters N] [--title T] [--subtitle S] [--at SECONDS] [--guides]
 ///     Lacquer --menu-motion-preview FILM OUT.mp4 [--at SECONDS] [--loop SECONDS]
-///     Lacquer --menu-designer FILM [--chapters N] [--no-srt]
 enum MenuDebug {
     static func isMenuCommand(_ args: [String]) -> Bool {
-        ["--menu-render", "--menu-motion-preview", "--menu-designer"].contains { args.contains($0) }
+        ["--menu-render", "--menu-motion-preview"].contains { args.contains($0) }
     }
 
-    /// Runs the requested menu command. `--menu-designer` opens a window;
-    /// the others exit when done.
     static func run(_ args: [String]) {
-        if !args.contains("--menu-designer") {
-            Task {
-                let code = args.contains("--menu-render") ? await render(args) : await motionPreview(args)
-                exit(code)
-            }
-            dispatchMain()
-        } else {
-            MenuDesignerDebugApp.main()
+        Task {
+            let code = args.contains("--menu-render") ? await render(args) : await motionPreview(args)
+            exit(code)
         }
+        dispatchMain()
     }
 
     static func option(_ name: String, in args: [String]) -> String? {

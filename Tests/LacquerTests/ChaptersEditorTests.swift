@@ -326,6 +326,7 @@ final class ChaptersEditorTests: XCTestCase {
         XCTAssertEqual(model.list[1].name, "Harbor")
         XCTAssertEqual(model.current, 1, "Naming a chapter shows it")
         try pressReturn(in: window)
+        waitUntil { window.firstResponder is NSTextView && model.current == 2 }
         try pressReturn(in: window)
         // After the last name the keys are the player's again.
         waitUntil { !(window.firstResponder is NSText) }
