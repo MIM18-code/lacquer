@@ -44,6 +44,9 @@ final class ChaptersModel: ObservableObject {
         clockWatch = player.clock.$time.sink { [weak self] time in
             guard let self else { return }
             self.updateCurrent(at: time)
+            // Someone looking at another part of the film stays there while it plays.
+            let clock = self.player.clock
+            guard !clock.isRunning || self.timeline.shows(clock.time) else { return }
             var scale = self.timeline
             scale.reveal(time)
             // Publishing redraws the tab, so not on every tick of the clock.

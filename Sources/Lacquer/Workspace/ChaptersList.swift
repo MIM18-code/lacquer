@@ -190,6 +190,8 @@ struct TimecodeField: View {
     let accept: (String) -> Void
 
     @State private var draft: String?
+    /// The draft before any typing. The time may have moved on since.
+    @State private var untouched = ""
     @FocusState private var isFocused: Bool
 
     var body: some View {
@@ -205,8 +207,9 @@ struct TimecodeField: View {
                 if focused {
                     // Hold still while typing, even if the film is playing.
                     draft = time
+                    untouched = time
                 } else {
-                    if let draft, draft != time { accept(draft) }
+                    if let draft, draft != untouched { accept(draft) }
                     draft = nil
                 }
             }

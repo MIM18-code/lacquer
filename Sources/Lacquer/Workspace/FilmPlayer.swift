@@ -7,6 +7,8 @@ import SwiftUI
 final class FilmClock: ObservableObject {
     /// Seconds from the start of the film.
     @Published fileprivate(set) var time: Double = 0
+    /// True when the film got there by playing, false when someone went there.
+    fileprivate(set) var isRunning = false
 }
 
 /// Plays one film for an editor. Uses AVPlayer when macOS can play the
@@ -193,8 +195,7 @@ final class FilmPlayer: ObservableObject {
         rate = 0
         stopTicker()
         player?.pause()
-        // Land on a whole frame, so the time shown is the picture shown.
-        seek(to: time)
+        land(at: time)
     }
 
     private func canPlay(_ rate: Float) -> Bool {
@@ -203,14 +204,17 @@ final class FilmPlayer: ObservableObject {
         return rate <= 2 || item.canPlayFastForward
     }
 
+    /// Playing backwards, the end it reaches is the start.
     private func reachedEnd() {
+        guard rate != 0 else { return }
+        clock.time = rate < 0 ? 0 : lastTime
         rate = 0
         stopTicker()
-        clock.time = lastTime
     }
 
     private func tick(_ time: Double) {
         guard rate != 0, !isSeeking, ticker == nil, time.isFinite else { return }
+        clock.isRunning = true
         clock.time = min(max(0, time), lastTime)
         if rate < 0, time <= 0 { pause() }
     }
@@ -226,6 +230,7 @@ final class FilmPlayer: ObservableObject {
                 let now = Date()
                 let time = self.clock.time + now.timeIntervalSince(last) * Double(self.rate)
                 last = now
+                self.clock.isRunning = true
                 self.clock.time = min(max(0, time), self.lastTime)
                 self.show(self.clock.time, exact: false)
                 if time <= 0 || time >= self.lastTime { self.pause() }
@@ -244,6 +249,12 @@ final class FilmPlayer: ObservableObject {
 
     /// Goes to the frame at `seconds`.
     func seek(to seconds: Double) {
+        clock.isRunning = false
+        land(at: seconds)
+    }
+
+    /// Stops on a whole frame, so the time shown is the picture shown.
+    private func land(at seconds: Double) {
         let frame = min(timecode.frame(at: seconds), timecode.lastFrame(duration: info.pictureDuration))
         clock.time = timecode.seconds(ofFrame: frame)
         show(clock.time, exact: true)
@@ -253,6 +264,7 @@ final class FilmPlayer: ObservableObject {
     /// finish with `seek(to:)`.
     func scrub(to seconds: Double) {
         if rate != 0 { pause() }
+        clock.isRunning = false
         clock.time = min(timecode.seconds(ofFrame: timecode.frame(at: seconds)), lastTime)
         show(clock.time, exact: false)
     }
