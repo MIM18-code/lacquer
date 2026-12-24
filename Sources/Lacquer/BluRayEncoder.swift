@@ -201,8 +201,11 @@ struct BluRayEncoder {
         logger: RunLogger? = nil,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws {
-        let vf = Self.videoFilterChain(standard: standard, source: source,
-                                       capabilities: capabilities)
+        // The disc starts at the first picture, and `syncFilter` lines the
+        // sound up with that. Left alone, ffmpeg holds the first frame for
+        // as long as the sound leads, and the sound ends up early.
+        let vf = "setpts=PTS-STARTPTS," + Self.videoFilterChain(standard: standard, source: source,
+                                                                capabilities: capabilities)
         let x264Joined = Self.x264Params(standard: standard)
         let bitrateK = "\(bitrate / 1000)k"
         let duration = source.duration

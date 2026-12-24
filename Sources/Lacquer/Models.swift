@@ -570,14 +570,26 @@ enum JobStatus: String, Equatable, Sendable {
     var isEditable: Bool { self == .pending || canRetry }
 }
 
-enum EncodeStage: String, Equatable, Sendable {
-    case idle          = "Idle"
-    case checking      = "Checking"
-    case encodingVideo = "Encoding video"
-    case encodingAudio = "Encoding audio"
-    case muxing        = "Authoring disc"
-    case done          = "Done"
-    case failed        = "Failed"
+enum EncodeStage: Equatable, Sendable {
+    case idle, checking, encodingVideo, encodingAudio
+    /// Counted from 1, picture and sound together.
+    case encodingExtra(Int, of: Int)
+    case muxing, done, failed
+
+    /// What the disc's row says.
+    var rawValue: String {
+        switch self {
+        case .idle: return "Idle"
+        case .checking: return "Checking"
+        case .encodingVideo: return "Encoding video"
+        case .encodingAudio: return "Encoding audio"
+        case .encodingExtra(let n, let count):
+            return count == 1 ? "Encoding the extra" : "Encoding extra \(n) of \(count)"
+        case .muxing: return "Authoring disc"
+        case .done: return "Done"
+        case .failed: return "Failed"
+        }
+    }
 }
 
 struct EncodeJob: Identifiable, Equatable, Sendable {

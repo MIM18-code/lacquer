@@ -223,7 +223,7 @@ final class NamingAndTextTests: XCTestCase {
         let iso = author.metaFile(video: URL(fileURLWithPath: "/v.h264"), audio: URL(fileURLWithPath: "/a.ac3"),
                                   frameRate: 24, videoWidth: 1920, videoHeight: 1080, chapters: [0, 300],
                                   subtitle: nil, language: "eng", bluRayMode: true, discLabel: "MY_FILM")
-        XCTAssertTrue(iso.hasPrefix("MUXOPT --blu-ray --vbr --vbv-len=500 --label=\"MY_FILM\" --custom-chapters=00:00:00.000;00:05:00.000"), iso)
+        XCTAssertTrue(iso.hasPrefix("MUXOPT --blu-ray --vbr --vbv-len=500 --label=\"MY_FILM\" --custom-chapters=00:00:00.00001;00:05:00.00001"), iso)
         let m2ts = author.metaFile(video: URL(fileURLWithPath: "/v.h264"), audio: URL(fileURLWithPath: "/a.ac3"),
                                    frameRate: 24, videoWidth: 1920, videoHeight: 1080, chapters: [0, 300],
                                    subtitle: nil, language: "eng", bluRayMode: false)
