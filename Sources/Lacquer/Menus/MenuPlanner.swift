@@ -792,9 +792,12 @@ enum MenuPlanner {
             let x = centred && isAlone ? (area.midX - cellWidth / 2).rounded() : area.minX + CGFloat(c) * (cellWidth + tileGap)
             let rect = CGRect(x: x, y: top + CGFloat(r) * (cellHeight + rowGap), width: cellWidth, height: cellHeight)
             let picture = CGRect(origin: CGPoint(x: rect.minX + ringMargin, y: rect.minY + ringMargin), size: thumb)
+            let line = label.size * 1.2
+            // Taller than its line in a script face such as Zapfino.
+            let timeRoom = max(line, label.time(tile, style).map { $0.height + 8 } ?? 0)
             let name = TypeBlock.fitting(tile.name, font: label.font, tracking: style.labelTracking,
                                          maxWidth: cellWidth - textX - ringMargin,
-                                         maxHeight: cellHeight - textY - label.size * 1.2, maxLines: 4,
+                                         maxHeight: cellHeight - textY - timeRoom, maxLines: 4,
                                          minSize: 36, lineHeight: 1.2)
             // Level with the top of the picture.
             let first = (textY + name.inkTop).rounded()
@@ -802,7 +805,9 @@ enum MenuPlanner {
             var small = label
             small.font.size = name.fontSize
             if let time = small.time(tile, style) {
-                labels.append(.init(role: .time, block: time, x: textX, baseline: first + CGFloat(name.lines.count) * name.pitch.rounded()))
+                let last = first + CGFloat(name.lines.count - 1) * name.pitch
+                let below = max(name.fontSize * 1.2, name.inkBottom + time.inkTop + 4)
+                labels.append(.init(role: .time, block: time, x: textX, baseline: (last + below).rounded()))
             }
             return button(tile, rect, picture, labels)
         }

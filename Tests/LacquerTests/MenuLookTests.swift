@@ -642,28 +642,31 @@ final class MenuLookTests: XCTestCase {
         }
     }
 
-    /// Dragging the title redraws the page for every step. Prints what it
-    /// took; the limit is loose because test machines are busy, and counts
-    /// this thread's own time.
+    /// Dragging the title or a slider redraws the page at every step.
+    /// Prints what that took; the limit is loose, because test machines are
+    /// busy, and counts this thread's own time.
     func testSmallPagesAreQuick() {
-        func seconds(_ body: () -> Void) -> Double {
-            let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-            body()
-            return Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e9
-        }
+        func now(_ clock: clockid_t) -> Double { Double(clock_gettime_nsec_np(clock)) / 1e6 }
         let art = pictures(1)
         for style in MenuStylePreset.allCases {
             for index in [0, 1] {
-                var t = template(style)
-                func draw(_ step: Int) {
-                    t.placement.titleX = Double(step)
+                func draw(_ step: Double) {
+                    var t = template(style)
+                    t.placement.titleX = step * 20
+                    t.look.shade = 0.9 + step / 100   // blurs the backdrop again
                     let plan = MenuPlanner.plan(template: t, content: content())
                     _ = MenuRenderer.composePage(plan: plan, index: index, pictures: art, width: 960)
                 }
                 draw(0)
-                let times = (1...7).map { step in seconds { draw(step * 20) } }.sorted()
-                print("MENU SPEED \(style) page \(index) at 960: \(Int(times[3] * 1000)) ms")
-                XCTAssertLessThan(times[0], 0.15, "\(style) page \(index)")
+                var own: [Double] = [], wall: [Double] = []
+                for step in 1...7 {
+                    let start = (now(CLOCK_THREAD_CPUTIME_ID), now(CLOCK_UPTIME_RAW))
+                    draw(Double(step))
+                    own.append(now(CLOCK_THREAD_CPUTIME_ID) - start.0)
+                    wall.append(now(CLOCK_UPTIME_RAW) - start.1)
+                }
+                print("MENU SPEED \(style) page \(index) at 960: \(Int(own.sorted()[3])) ms of its own, \(Int(wall.min()!)) ms on the clock at best")
+                XCTAssertLessThan(own.min()!, 150, "\(style) page \(index)")
             }
         }
     }
