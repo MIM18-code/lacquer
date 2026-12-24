@@ -43,45 +43,20 @@ struct LacquerApp: App {
     @StateObject private var coordinator = EncodeCoordinator(queueFile: EncodeCoordinator.defaultQueueFile,
                                                               designsFile: MenuDesignLibrary.defaultFile)
 
+    @StateObject private var typing = TypingUndo()
+
     var body: some Scene {
         Window(AppInfo.name, id: "main") {
             ContentView()
                 .environmentObject(coordinator)
-                .frame(minWidth: 860, minHeight: 680)
+                // 680 with the title bar and toolbar.
+                .frame(minWidth: 1000, minHeight: 628)
                 .onAppear { appDelegate.coordinator = coordinator }
         }
-        WindowGroup("Menu", id: "menu", for: UUID.self) { $jobID in
-            if let jobID {
-                MenuDesignerWindow(jobID: jobID)
-                    .environmentObject(coordinator)
-            }
-        }
-        .defaultSize(width: 1180, height: 760)
-        // The window can't be dragged smaller than the designer's layout.
+        .defaultSize(width: 1280, height: 820)
+        // The window can't be dragged smaller than its layout.
         .windowResizability(.contentMinSize)
-        .commands {
-            CommandGroup(replacing: .appInfo) {
-                Button("About \(AppInfo.name)") { AppDelegate.showAbout() }
-            }
-            CommandGroup(replacing: .newItem) {
-                Button("Add Files…") { coordinator.chooseAndAddFiles() }
-                    .keyboardShortcut("o", modifiers: .command)
-            }
-            CommandMenu("Queue") {
-                Button("Start") { coordinator.start() }
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(!coordinator.hasPendingJobs || coordinator.isRunning || coordinator.tools == nil
-                              || coordinator.isRestoring)
-                Button("Stop") { coordinator.requestStop() }
-                    .keyboardShortcut(".", modifiers: .command)
-                    .disabled(!coordinator.isRunning)
-                Divider()
-                Button("Retry All") { coordinator.retryFailed() }
-                    .disabled(coordinator.isRunning || !coordinator.jobs.contains { $0.status.canRetry })
-                Button("Clear Done") { coordinator.clearFinished() }
-                    .disabled(!coordinator.jobs.contains { $0.status == .done })
-            }
-        }
+        .commands { WorkspaceCommands(coordinator: coordinator, typing: typing) }
     }
 }
 

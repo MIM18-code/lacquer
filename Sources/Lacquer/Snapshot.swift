@@ -58,16 +58,35 @@ enum Snapshot {
         func window(_ c: EncodeCoordinator) -> AnyView {
             AnyView(ContentView().environment(\.fixedNow, referenceDate).environmentObject(c))
         }
-        let main = NSSize(width: 1180, height: 820)
-        let minimum = NSSize(width: 860, height: 680)
+        let main = NSSize(width: 1280, height: 820)
+        /// The whole window with Behind the Scenes selected, or the disc
+        /// `setup` selects.
+        func scene(_ name: String, size: NSSize = main, light: Bool = false,
+                   setup: @escaping (EncodeCoordinator) -> Void = { _ in }) -> Scene {
+            Scene(name: "window-" + name, size: size, appearances: light ? [("light", .aqua)] : both,
+                  toolbar: true, setup: setup, content: window)
+        }
         let scenes: [Scene] = [
-            Scene(name: "empty", size: main, toolbar: true, setup: { $0.jobs = [] }, content: window),
-            Scene(name: "queue", size: main, toolbar: true, content: window),
-            Scene(name: "queue-min", size: minimum, toolbar: true, setup: expandFirstWaiting, content: window),
-            Scene(name: "queue-m2ts", size: main, appearances: [("light", .aqua)], toolbar: true, setup: {
-                expandFirstWaiting($0)
-                $0.settings.outputMode = .m2tsOnly
-            }, content: window)
+            scene("empty") { $0.jobs = [] },
+            scene("disc") { furnish($0) },
+            scene("chapters", light: true) { furnish($0); $0.tab = .chapters },
+            scene("menu", light: true) { furnish($0); $0.tab = .menu },
+            scene("extras") { furnish($0); $0.tab = .extras },
+            scene("extras-empty", light: true) { $0.tab = .extras },
+            scene("extras-no-menu", light: true) { furnish($0); edit($0) { $0.menu = nil }; $0.tab = .extras },
+            scene("extras-m2ts", light: true) { furnish($0); $0.settings.outputMode = .m2tsOnly; $0.tab = .extras },
+            Scene(name: "window-extras-picture", size: NSSize(width: 468, height: 372), title: "Picture", setup: furnish) { c in
+                AnyView(ExtraFramePicker(extra: c.selectedJob!.extras[1]) { _ in }.environmentObject(c))
+            },
+            scene("running") { select("Night Ferry", $0) },
+            scene("done") { select("Teaser", $0) },
+            scene("failed") { select("Short Film", $0) },
+            scene("caution") { select("Festival", $0) },
+            scene("too-big") { select("Festival", $0); edit($0) { $0.mediaInfo.duration = 126_000 } },
+            scene("m2ts", light: true) { furnish($0); $0.settings.outputMode = .m2tsOnly },
+            scene("min", size: NSSize(width: 1000, height: 680)) { furnish($0) },
+            scene("min-extras", size: NSSize(width: 1000, height: 680), light: true) { furnish($0); $0.tab = .extras },
+            scene("large", size: NSSize(width: 1600, height: 1000)) { furnish($0); $0.showsActivity = true }
         ] + MenuStudioSnapshots.scenes + ChaptersSnapshots.scenes
 
         guard let defaults = UserDefaults(suiteName: suiteName) else { return 1 }
@@ -85,6 +104,11 @@ enum Snapshot {
                 populate(coordinator)
                 coordinator.selectedJobID = coordinator.jobs.first { $0.inputURL.lastPathComponent.hasPrefix("Behind") }?.id
                 scene.setup(coordinator)
+                // Stands in for the queue run, so the toolbar offers Stop.
+                if coordinator.jobs.contains(where: { $0.status == .running }) {
+                    coordinator.runTask = Task { try? await Task.sleep(nanoseconds: .max) }
+                }
+                defer { coordinator.runTask?.cancel() }
                 let url = directory.appendingPathComponent("\(scene.name)-\(appearanceName).png")
                 do {
                     try render(scene.content(coordinator), size: scene.size, title: scene.title,
@@ -120,6 +144,9 @@ enum Snapshot {
 
     private static func render<V: View>(_ view: V, size: NSSize, title: String, toolbar: Bool, settle: Double,
                                         appearance: NSAppearance.Name, to url: URL) throws {
+        // Before any view exists: controls keep the look they first draw in.
+        NSApp.appearance = NSAppearance(named: appearance)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
         let controller = NSHostingController(rootView: view.frame(maxWidth: .infinity, maxHeight: .infinity))
         // The window, not the view's ideal size, decides the frame.
         controller.sizingOptions = []
@@ -137,7 +164,6 @@ enum Snapshot {
         window.title = title
         window.toolbarStyle = .unified
         window.appearance = NSAppearance(named: appearance)
-        NSApp.appearance = NSAppearance(named: appearance)
         // Fully offscreen windows don't draw some layer-backed content, so
         // park this one past the screen's edge and show it there. The size
         // is the whole window, titlebar and toolbar included.
@@ -186,12 +212,29 @@ enum Snapshot {
 
     // MARK: - Sample queue
 
-    /// Opens Behind the Scenes, which has a subtitle and a menu, to show the
-    /// row controls.
-    private static func expandFirstWaiting(_ c: EncodeCoordinator) {
-        guard let i = c.jobs.firstIndex(where: { $0.status == .pending }) else { return }
-        c.jobs[i].menu = .suggested(forFilm: c.jobs[i].inputURL, duration: c.jobs[i].mediaInfo.duration)
-        c.expandedJobIDs.insert(c.jobs[i].id)
+    private static func select(_ prefix: String, _ c: EncodeCoordinator) {
+        c.selectedJobID = c.jobs.first { $0.name.hasPrefix(prefix) }?.id
+    }
+
+    private static func edit(_ c: EncodeCoordinator, _ change: (inout EncodeJob) -> Void) {
+        guard let i = c.jobs.firstIndex(where: { $0.id == c.selectedJobID }) else { return }
+        change(&c.jobs[i])
+    }
+
+    /// Gives Behind the Scenes a menu and extras.
+    private static func furnish(_ c: EncodeCoordinator) {
+        func extra(_ file: String, _ duration: Double, tracks: Int) -> DiscExtra {
+            let info = MediaInfo(duration: duration, width: 1920, height: 1080, videoCodec: "prores", frameRate: 24000.0 / 1001,
+                                 audioStreams: (1...tracks).map {
+                                     AudioStreamInfo(ffmpegIndex: $0, codec: "pcm_s24le", channels: 2, layout: "stereo")
+                                 }, sourceIsInterlaced: false)
+            return DiscExtra(url: URL(fileURLWithPath: "/Films/Extras/\(file).mov"), mediaInfo: info)
+        }
+        edit(c) {
+            $0.menu = .suggested(forFilm: $0.inputURL, duration: $0.mediaInfo.duration)
+            $0.extras = [extra("Festival Trailer", 142, tracks: 1), extra("Deleted Scenes", 1510, tracks: 2),
+                         extra("Director Interview", 1905, tracks: 1)]
+        }
     }
 
     private static func populate(_ c: EncodeCoordinator) {
@@ -231,7 +274,7 @@ enum Snapshot {
 
         var failed = EncodeJob(inputURL: URL(fileURLWithPath: "/Films/Short Film HLG.mov"), mediaInfo: short)
         failed.status = .failed
-        failed.errorMessage = "Can't write to /Volumes/CARD_A. Choose another output folder in the sidebar."
+        failed.errorMessage = "Can't write to /Volumes/CARD_A. Choose another folder under Save to."
         failed.logURL = URL(fileURLWithPath: "/Films/Short Film HLG_BluRay.log")
 
         let toolong = EncodeJob(inputURL: URL(fileURLWithPath: "/Films/Festival Reel (all shorts).mov"), mediaInfo: epic)

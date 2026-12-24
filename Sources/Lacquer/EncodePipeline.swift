@@ -461,7 +461,7 @@ struct EncodePipeline {
             throw PipelineError.preflight("Can't create the output folder \(folder.path): \(error.localizedDescription)")
         }
         guard Self.isWritable(folder) else {
-            throw PipelineError.preflight("Can't write to \(folder.path). Choose another output folder in the sidebar.")
+            throw PipelineError.preflight("Can't write to \(folder.path). Choose another folder under Save to.")
         }
         // ---- Work folder on the output volume, so a long encode doesn't
         // fill the startup disk when the output goes to an external drive.

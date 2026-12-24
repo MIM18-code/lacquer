@@ -17,7 +17,7 @@ enum WorkspaceTab: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// Drives the UI: the job queue, the sidebar settings and the run loop.
+/// Drives the UI: the job queue, the shared settings and the run loop.
 /// The encode itself lives in `EncodePipeline`.
 @MainActor
 final class EncodeCoordinator: ObservableObject {
@@ -39,11 +39,18 @@ final class EncodeCoordinator: ObservableObject {
     @Published var tools: ExternalTools?
     @Published var capabilities: BluRayEncoder.Capabilities = .none
     @Published private(set) var stopRequested = false
-    /// Queue rows showing their format, audio, subtitle and menu controls.
-    @Published var expandedJobIDs: Set<UUID> = []
-    /// The disc shown in the workspace, and which of its tabs.
-    @Published var selectedJobID: UUID?
-    @Published var tab: WorkspaceTab = .disc
+    /// The disc shown in the workspace, and which of its tabs. Both are
+    /// remembered for the next launch.
+    @Published var selectedJobID: UUID? {
+        didSet {
+            if let job = selectedJob { defaults.set(job.inputURL.path, forKey: Self.selectedDiscKey) }
+        }
+    }
+    @Published var tab: WorkspaceTab {
+        didSet { defaults.set(tab.rawValue, forKey: Self.tabKey) }
+    }
+    /// The Activity panel at the bottom of the window.
+    @Published var showsActivity = false
     @Published private(set) var undoStack: [UndoStep] = []
     @Published private(set) var redoStack: [UndoStep] = []
     /// The clock undo merging reads; tests replace it.
@@ -78,7 +85,14 @@ final class EncodeCoordinator: ObservableObject {
         self.queueFile = queueFile
         self.discoversTools = discoversTools
         self.settings = EncodeSettings.load(from: defaults)
+        let savedTab = defaults.string(forKey: Self.tabKey).flatMap(WorkspaceTab.init(rawValue:))
+        self.tab = savedTab.flatMap { WorkspaceTab.available.contains($0) ? $0 : nil } ?? .disc
     }
+
+    static let selectedDiscKey = "selectedDisc"
+    static let tabKey = "workspaceTab"
+
+    var selectedJob: EncodeJob? { jobs.first { $0.id == selectedJobID } }
 
     /// ~/Library/Application Support/Lacquer/queue.json
     static var defaultQueueFile: URL? {
@@ -120,7 +134,7 @@ final class EncodeCoordinator: ObservableObject {
         "mov", "mp4", "m4v", "mxf", "mkv", "avi", "mts", "m2ts", "ts", "mpg", "mpeg", "webm"
     ]
 
-    /// File › Add Files… and the toolbar button: pick masters or folders.
+    /// Every Add Films button and menu item: pick masters or folders.
     func chooseAndAddFiles() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.movie, .quickTimeMovie, .mpeg4Movie, .folder]
@@ -383,6 +397,8 @@ final class EncodeCoordinator: ObservableObject {
            time.timeIntervalSince(last.time) < Self.undoMergeWindow {
             undoStack[undoStack.count - 1].after = after
             undoStack[undoStack.count - 1].time = time
+            // Typed and then deleted again: nothing left to undo.
+            if last.before == after { undoStack.removeLast() }
             return
         }
         undoStack.append(UndoStep(jobID: id, name: name, before: before, after: after, key: key, time: time))
@@ -424,10 +440,6 @@ final class EncodeCoordinator: ObservableObject {
 
     // MARK: - Queue management
 
-    func toggleExpanded(_ id: UUID) {
-        if expandedJobIDs.contains(id) { expandedJobIDs.remove(id) } else { expandedJobIDs.insert(id) }
-    }
-
     func removeJob(_ job: EncodeJob) {
         guard job.status != .running, let index = jobs.firstIndex(where: { $0.id == job.id }) else { return }
         // The row that takes its place, or the one before it at the end.
@@ -436,8 +448,26 @@ final class EncodeCoordinator: ObservableObject {
             selectedJobID = jobs.indices.contains(next) ? jobs[next].id : nil
         }
         jobs.remove(at: index)
-        expandedJobIDs.remove(job.id)
         dropUndo(for: job.id)
+        if jobs.isEmpty { tab = .disc }
+    }
+
+    /// The Delete key and Remove come here. Removing can't be undone, so a
+    /// disc with work in it asks first.
+    func requestRemove(_ job: EncodeJob) {
+        let edits = DiscEdits(job)
+        let hasWork = job.status != .done && (edits.menu != nil || edits.chapters != nil || !edits.extras.isEmpty)
+        if !hasWork || confirmRemove(job) { removeJob(job) }
+    }
+
+    /// Asks whether to remove `job`. Tests replace it so no alert shows.
+    var confirmRemove: (EncodeJob) -> Bool = { job in
+        let alert = NSAlert()
+        alert.messageText = "Remove “\(job.name)” from the list?"
+        alert.informativeText = "The menu, chapters and extras you set up for this disc are lost. The master stays where it is."
+        alert.addButton(withTitle: "Remove").hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     /// Discs encode in list order, so dragging one up runs it sooner.
@@ -496,7 +526,7 @@ final class EncodeCoordinator: ObservableObject {
         }
     }
 
-    /// The toolbar, footer and Queue › Stop (⌘.) come here. Past 5% the
+    /// The toolbar and Disc › Stop (⌘.) come here. Past 5% the
     /// encode is real work, so ask before throwing it away; Return keeps
     /// encoding. Quit goes through `stopForQuit()`; it asks on its own.
     func requestStop() {
@@ -706,6 +736,7 @@ final class EncodeCoordinator: ObservableObject {
         isRestoring = true
         let report = await restoreSavedJobs()
         isRestoring = false
+        if jobs.isEmpty { tab = .disc }
         lastSaved = nil
         saveQueueNow()
         if let report {
@@ -774,8 +805,10 @@ final class EncodeCoordinator: ObservableObject {
         unrestored = kept
         queueLoaded = true
         jobs = restored + jobs
-        if selectedJobID == nil { selectedJobID = jobs.first?.id }
-
+        if selectedJobID == nil {
+            let last = defaults.string(forKey: Self.selectedDiscKey)
+            selectedJobID = (jobs.first { $0.inputURL.path == last } ?? jobs.first)?.id
+        }
         let count = offline.count + missing.count + unreadable.count
         var lines: [String] = []
         if !lostExtras.isEmpty {
