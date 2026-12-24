@@ -58,8 +58,11 @@ probe() {  # probe <file> <stream selector> <entry>
 seconds() {  # length of a clip, to the nearest second
     "$FP" -v error -show_entries format=duration -of default=nw=1:nk=1 "$1" | awk '{printf "%d", $1 + 0.5}'
 }
-zero_crossings() {  # each channel's zero crossings per second at 48 kHz over 2, which is its pitch
-    "$FF" -hide_banner -i "$1" -map 0:a -af astats=measure_overall=none:measure_perchannel=Zero_crossings_rate -f null - 2>&1 \
+# Each channel's zero crossings per second at 48 kHz over 2, which is its pitch.
+# From 1 s to 3 s only: AC-3 pads the ends with silence that decodes to faint
+# noise, full of crossings, and ffmpeg varies in how much it adds.
+zero_crossings() {
+    "$FF" -hide_banner -i "$1" -map 0:a -af atrim=1:3,astats=measure_overall=none:measure_perchannel=Zero_crossings_rate -f null - 2>&1 \
         | awk '/Zero crossings rate/ {printf "%d ", $NF*24000}'
 }
 mount_iso() {
@@ -138,7 +141,7 @@ mono_iso() {
         -map 0:v $(for i in 1 2 3 4 5 6; do printf -- "-map $i:a "; done) \
         -c:v prores_ks -profile:v 1 -c:a pcm_s24le "$FX/mono6.mov"
     run --mode iso --input "$FX/mono6.mov" || return 0
-    local iso m s fl fr fc lfe sl sr
+    local iso m s pitches fl fr fc lfe sl sr
     iso="$OUT/mono6_BluRay.iso"
     check "UDF 2.50 anchor" "$(yes_if has_nsr03 "$iso")" "yes"
     m="$(mount_iso "$iso")"
@@ -146,9 +149,10 @@ mono_iso() {
     check "volume label" "$(diskutil info "$m" | awk -F': *' '/Volume Name/ {print $2}')" "MONO6"
     check "audio channels" "$(probe "$s" a:0 channels)" "6"
     check "video rate" "$(probe "$s" v:0 r_frame_rate)" "24000/1001"
-    read -r fl fr fc lfe sl sr <<< "$(zero_crossings "$s")"
-    check "C channel is the 440 Hz track" "$(yes_if [ "$fc" -gt 400 -a "$fc" -lt 480 ])" "yes"
-    check "LFE channel is the 60 Hz track" "$(yes_if [ "$lfe" -gt 40 -a "$lfe" -lt 90 ])" "yes"
+    pitches="$(zero_crossings "$s")"
+    read -r fl fr fc lfe sl sr <<< "$pitches"
+    check "C channel is the 440 Hz track" "$([ "$fc" -gt 400 ] && [ "$fc" -lt 480 ] && echo yes || echo "no ($pitches)")" "yes"
+    check "LFE channel is the 60 Hz track" "$([ "$lfe" -gt 40 ] && [ "$lfe" -lt 90 ] && echo yes || echo "no ($pitches)")" "yes"
     check "chapters in playlist" "$(yes_if [ -s "$m/BDMV/PLAYLIST/00000.mpls" ])" "yes"
 }
 
