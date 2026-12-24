@@ -658,14 +658,15 @@ final class MenuLookTests: XCTestCase {
                     _ = MenuRenderer.composePage(plan: plan, index: index, pictures: art, width: 960)
                 }
                 draw(0)
-                var own: [Double] = [], wall: [Double] = []
+                var own: [Double] = [], all: [Double] = [], wall: [Double] = []
                 for step in 1...7 {
-                    let start = (now(CLOCK_THREAD_CPUTIME_ID), now(CLOCK_UPTIME_RAW))
+                    let start = (now(CLOCK_THREAD_CPUTIME_ID), now(CLOCK_PROCESS_CPUTIME_ID), now(CLOCK_UPTIME_RAW))
                     draw(Double(step))
                     own.append(now(CLOCK_THREAD_CPUTIME_ID) - start.0)
-                    wall.append(now(CLOCK_UPTIME_RAW) - start.1)
+                    all.append(now(CLOCK_PROCESS_CPUTIME_ID) - start.1)
+                    wall.append(now(CLOCK_UPTIME_RAW) - start.2)
                 }
-                print("MENU SPEED \(style) page \(index) at 960: \(Int(own.sorted()[3])) ms of its own, \(Int(wall.min()!)) ms on the clock at best")
+                print("MENU SPEED \(style) page \(index) at 960: \(Int(own.sorted()[3])) ms of its own, \(Int(all.sorted()[3])) ms over every thread, \(Int(wall.min()!)) ms on the clock at best")
                 XCTAssertLessThan(own.min()!, 150, "\(style) page \(index)")
             }
         }
