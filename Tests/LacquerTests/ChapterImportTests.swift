@@ -111,6 +111,29 @@ final class ChapterImportTests: XCTestCase {
         check("00:00:00:00 A\n01:00:00:00 D", rate: ntsc, [(0, "A"), (3603.6, "D")])
     }
 
+    func testATypedStartCountsFramesTheWayTheListDoes() throws {
+        // 01:01:00:00 is a frame on a non-drop timeline and a skipped label on a drop-frame one.
+        let nonDrop = try ChapterImport.read("01:01:00:00 Opening\n01:05:00:00 Harbor", frameRate: ntsc, duration: 7200, start: "01:01:00:00")
+        XCTAssertEqual(nonDrop.chapters.map(\.name), ["Opening", "Harbor"])
+        XCTAssertEqual(nonDrop.chapters.first?.time, 0)
+        XCTAssertEqual(try XCTUnwrap(nonDrop.chapters.last).time, 7200 / ntsc, accuracy: 1e-6)
+        XCTAssertEqual(nonDrop.start, "01:01:00:00")
+
+        let fast = try ChapterImport.read("01:01:00:00 Opening\n01:05:00:00 Harbor", frameRate: 60_000 / 1001.0, duration: 7200, start: "01:01:00:00")
+        XCTAssertEqual(fast.chapters.first?.time, 0)
+        XCTAssertEqual(try XCTUnwrap(fast.chapters.last).time, 240.24, accuracy: 1e-6)
+
+        for start in ["01:01:00;02", "01:01:00:02", "01:01:00:00"] {
+            let drop = try ChapterImport.read("01:01:00;02 Opening\n01:05:00;02 Harbor", frameRate: ntsc, duration: 7200, start: start)
+            XCTAssertEqual(drop.chapters.first?.time, 0, start)
+            XCTAssertEqual(try XCTUnwrap(drop.chapters.last).time, 7192 / ntsc, accuracy: 1e-6, start)
+        }
+        // Clock times keep to the clock, whatever the film's rate.
+        XCTAssertEqual(try ChapterImport.read("1:01:00 Opening\n1:05:00 Harbor", frameRate: ntsc, duration: 7200, start: "01:01:00:00").chapters.map(\.time), [0, 240])
+        XCTAssertEqual(try ChapterImport.read("1:00:20 Opening", frameRate: 24, duration: 7200, start: "01:00:10:12").chapters.map(\.time), [9.5])
+        XCTAssertThrowsError(try ChapterImport.read("0:00 A", frameRate: ntsc, duration: 7200, start: "soon"))
+    }
+
     // MARK: Resolve
 
     private func edl(_ events: [(String, String)], fcm: String = "NON-DROP FRAME") -> String {
@@ -165,6 +188,28 @@ final class ChapterImportTests: XCTestCase {
         check("0:00 A\n1:05:00 B", [(0, "A"), (3900, "B")])
     }
 
+    func testTheHourIsAnHourOfTheListsOwnTimecode() throws {
+        // An hour of 23.976 timecode runs 3603.6 s. Taking off 3600 put the
+        // last marker past the end, which read as a timeline from 02:00.
+        check("02:05:00:00 A\n02:29:59:00 B", rate: film, duration: 5405.5, [(3903.9, "A"), (5404.399, "B")])
+        // A marker on the last frame of the timeline, or just after it.
+        check(edl([("02:05:00:00", "|C:x |M:A |D:1"), ("02:30:00:00", "|C:x |M:End |D:1")]), rate: film, duration: 5405.4, [(3903.9, "A")])
+        // Non-drop, but written with the colons its timecode has.
+        let resolve = edl([("01:00:00:00", "|C:x |M:A |D:1"), ("01:10:00:00", "|C:x |M:B |D:1")])
+        XCTAssertEqual(try ChapterImport.read(resolve, frameRate: ntsc, duration: 3000).start, "01:00:00:00")
+        XCTAssertEqual(try ChapterImport.read("01:00:00;00 A\n01:10:00;00 B", frameRate: ntsc, duration: 3000).start, "01:00:00;00")
+    }
+
+    func testAMarkerPastTheEndDoesNotMoveTheTimelinesStart() throws {
+        // The last one is past the end whichever hour the timeline starts
+        // at, so it says nothing about which.
+        let reading = try ChapterImport.read("02:10:00:00 A\n02:50:00:00 B\n04:30:00:00 Leftover", frameRate: 24, duration: 7200)
+        XCTAssertEqual(reading.chapters.map(\.time), [4200, 6600])
+        XCTAssertEqual(reading.notes.last, "Left out 1 past the end of the film, 2:00:00.")
+        // Everything fits from 02:00, and doesn't from 01:00.
+        check("02:00:10:00 A\n02:18:00:00 B", duration: 1200, [(10, "A"), (1080, "B")])
+    }
+
     // MARK: Spreadsheets
 
     func testCSVWithAndWithoutAHeader() {
@@ -195,6 +240,46 @@ final class ChapterImportTests: XCTestCase {
         XCTAssertEqual(try ChapterImport.read(decoded, frameRate: 24, duration: 7200).notes,
                        ["Used the 2 chapter markers and left out 1 others."])
         check(text.replacingOccurrences(of: "\tChapter", with: "\tComment"), [(0, "Opening"), (180, "fix this cut"), (750.5, "The Harbor")])
+    }
+
+    func testOneDigitHoursInDropFrameAreNotColumns() {
+        check("1:00:00;00 Opening\n1:05:00;12 Harbor", rate: ntsc, [(0, "Opening"), (9002 / ntsc, "Harbor")])
+        check("0:00:00;00 Opening\n1:05:00;12 Harbor", rate: ntsc, [(0, "Opening"), (116_894 / ntsc, "Harbor")])
+        check("1;00;00;00 Opening\n1;05;00;12 Harbor", rate: ntsc, [(0, "Opening"), (9002 / ntsc, "Harbor")])
+        check("0:00:00 Opening\n1:05:00 Harbor", rate: ntsc, [(0, "Opening"), (3900, "Harbor")])
+        // Semicolons between columns, with and without frames of their own.
+        check("0:00:00;Opening\n1:05:00;12 Days Later", [(0, "Opening"), (3900, "12 Days Later")])
+        check("0:00;Opening\n1:05:00;12 Days Later", [(0, "Opening"), (3900, "12 Days Later")])
+        check("Time;Name\n00:00:00;Opening\n01:05:00;12 Days Later", [(0, "Opening"), (3900, "12 Days Later")])
+        check("1:00:00;00;Opening\n1:05:00;12;Harbor", rate: ntsc, [(0, "Opening"), (9002 / ntsc, "Harbor")])
+    }
+
+    func testQuotesInAPremiereExportAreWords() {
+        // Premiere writes every cell as it is, so its quotes don't wrap anything.
+        check("""
+            Marker Name\tDescription\tIn\tOut\tDuration\tMarker Type
+            "The Harbor" - Act 1\t\t00:00:00:00\t00:00:00:00\t00:00:00:00\tChapter
+            "Heroes"\t\t00:01:00:00\t00:01:00:00\t00:00:00:00\tChapter
+            "12" Single\t\t00:02:00:00\t00:02:00:00\t00:00:00:00\tChapter
+            Storm\t"Hold on, he said\t00:03:00:00\t00:03:00:00\t00:00:00:00\tChapter
+            Below Deck\t\t00:04:00:00\t00:04:00:00\t00:00:00:00\tChapter
+            Single\tthe 12"\t00:05:00:00\t00:05:00:00\t00:00:00:00\tChapter
+            "Unfinished\t\t00:06:00:00\t00:06:00:00\t00:00:00:00\tChapter
+            """, [(0, "\"The Harbor\" - Act 1"), (60, "\"Heroes\""), (120, "\"12\" Single"), (180, "Storm"), (240, "Below Deck"),
+                  (300, "Single"), (360, "\"Unfinished")])
+    }
+
+    func testQuotedCellsStillUnwrap() {
+        // Excel's tabbed text quotes a cell with quotes or a line break in it.
+        check("Time\tName\n0:00\t\"The \"\"Harbor\"\"\"\n12:30\t\"Two\nlines\"\n20:00\t12\" Single",
+              [(0, "The \"Harbor\""), (750, "Two lines"), (1200, "12\" Single")])
+        check("Time\tName\n0:00\t\"Harbor, at dusk\"\n12:30\tStorm", [(0, "Harbor, at dusk"), (750, "Storm")])
+        // Every cell quoted.
+        check("\"Time\"\t\"Name\"\n\"0:00\"\t\"Opening\"\n\"12:30\"\t\"Harbor\"", [(0, "Opening"), (750, "Harbor")])
+        check("\"Time\",\"Name\"\n\"0:00\",\"Opening\"\n\"12:30\" , \"Harbor, at dusk\" ", [(0, "Opening"), (750, "Harbor, at dusk")])
+        // Commas have the same loose quotes.
+        check("0:00,\"The Harbor\" - Act 1\n12:30,Storm", [(0, "\"The Harbor\" - Act 1"), (750, "Storm")])
+        check("Time,Name\n0:00,\"Hold on\n12:30,Storm", [(0, "\"Hold on"), (750, "Storm")])
     }
 
     // MARK: Chapter files

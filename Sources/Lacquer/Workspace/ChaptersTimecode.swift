@@ -53,14 +53,14 @@ struct FilmTimecode: Equatable, Sendable {
 
     func string(at seconds: Double) -> String { string(frame: frame(at: seconds)) }
 
-    func string(frame: Int) -> String {
-        let f = fields(ofFrame: frame)
-        return String(format: "%02d:%02d:%02d%@%02d", f.hours, f.minutes, f.seconds, dropsFrames ? ";" : ":", f.frames)
+    func string(frame: Int, drop: Bool = true) -> String {
+        let f = fields(ofFrame: frame, drop: drop)
+        return String(format: "%02d:%02d:%02d%@%02d", f.hours, f.minutes, f.seconds, drop && dropsFrames ? ";" : ":", f.frames)
     }
 
-    func fields(ofFrame frame: Int) -> Fields {
+    func fields(ofFrame frame: Int, drop: Bool = true) -> Fields {
         var label = max(0, frame)
-        if dropsFrames {
+        if drop, dropsFrames {
             let perMinute = nominal * 60 - dropped
             let perTen = perMinute * 10 + dropped
             let tens = label / perTen, rest = label % perTen
@@ -85,13 +85,16 @@ struct FilmTimecode: Equatable, Sendable {
     /// Reads what someone types into a timecode field: 12:30, 1:02:10:12,
     /// 12:30.5, or digits alone filled in from the right as Resolve and
     /// Premiere do (1000 is ten seconds). nil when it isn't a time.
-    func typedFrame(_ text: String) -> Int? {
+    func typedFrame(_ text: String) -> Int? { typedFields(text).map { frame($0) } }
+
+    /// The same before it's counted in frames, for a list that isn't drop-frame.
+    func typedFields(_ text: String) -> Fields? {
         let text = text.trimmingCharacters(in: .whitespaces)
         guard !text.isEmpty, text.count <= 16 else { return nil }
         if text.allSatisfy(\.isASCIINumber) {
             guard let value = Int(text), text.count <= 8 else { return nil }
-            return frame(Fields(hours: value / 1_000_000, minutes: value / 10_000 % 100,
-                                seconds: value / 100 % 100, frames: value % 100))
+            return Fields(hours: value / 1_000_000, minutes: value / 10_000 % 100,
+                          seconds: value / 100 % 100, frames: value % 100)
         }
         var whole = text, fraction = 0.0
         if let dot = text.firstIndex(of: ".") {
@@ -111,7 +114,7 @@ struct FilmTimecode: Equatable, Sendable {
         default: f = Fields(hours: n[0] / 60, minutes: n[0] % 60, seconds: n[1], frames: Int(fraction * Double(nominal)))
         }
         guard f.minutes < 60, f.seconds < 60, f.frames < nominal, n.count < 4 || fraction == 0 else { return nil }
-        return frame(f)
+        return f
     }
 }
 
