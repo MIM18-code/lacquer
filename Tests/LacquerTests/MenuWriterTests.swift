@@ -221,9 +221,12 @@ final class IGSEncoderTests: XCTestCase {
         for i in 0..<1000 { px += [UInt8(i % 256), UInt8((i / 4) % 256), UInt8((i * 7) % 256), 255] }
         let img = RGBAImage(width: 1000, height: 1, pixels: px)
         var palette = PaletteQuantizer.palette(for: [img])
-        XCTAssertLessThanOrEqual(palette.colors.count, 255)
         XCTAssertGreaterThan(palette.colors.count, 200)
-        XCTAssertFalse(palette.indices(for: img).contains(0))
+        // Players draw entry 255 as transparent, whatever the palette says.
+        let indices = palette.indices(for: img)
+        XCTAssertFalse(indices.contains(0))
+        XCTAssertFalse(indices.contains(255))
+        XCTAssertLessThanOrEqual(palette.definition().count, 2 + 5 * 255, "entries 0 to 254")
     }
 
     private func button(_ x: Int, commands: [NavCommand], size: Int = 64) -> IGSEncoder.Button {
@@ -516,7 +519,7 @@ final class IGBudgetAndMapTests: XCTestCase {
     func testOversizedGraphicsDropToFewerColours() throws {
         let buttons = rampButtons(2)
         let full = try IGSEncoder.displaySet(buttons: buttons, defaultButton: nil, maxCodedBytes: .max)
-        XCTAssertEqual(full.paletteSize, 255)
+        XCTAssertEqual(full.paletteSize, 254)
         let again = try IGSEncoder.displaySet(buttons: buttons, defaultButton: nil, maxCodedBytes: .max)
         XCTAssertEqual(again.segments.map(\.bytes), full.segments.map(\.bytes), "same images, same bytes")
         let limit = full.codedBytes - 1

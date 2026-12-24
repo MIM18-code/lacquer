@@ -12,6 +12,7 @@ private struct ClipModel {
     struct Unit {
         var pid: Int
         var firstPacket: Int
+        var lastPacket: Int
         /// 27 MHz arrival of its first and last packets.
         var starts: Int64
         var arrives: Int64
@@ -97,10 +98,11 @@ private struct ClipModel {
                 }
                 let pts = stamp(at + 9)
                 let dts = b[at + 7] & 0x40 != 0 ? stamp(at + 14) : pts
-                open[pid] = Unit(pid: pid, firstPacket: n, starts: time, arrives: time, pts: pts, dts: dts, payload: [])
+                open[pid] = Unit(pid: pid, firstPacket: n, lastPacket: n, starts: time, arrives: time, pts: pts, dts: dts, payload: [])
                 at += 9 + Int(b[at + 8])
             }
             open[pid]?.arrives = time
+            open[pid]?.lastPacket = n
             open[pid]?.payload += b[at..<(p + 192)]
         }
         for (pid, unit) in open { units[pid, default: []].append(unit) }
@@ -236,6 +238,10 @@ final class MenuMuxTimingTests: XCTestCase {
         let keys = model.units[ClipModel.videoPID]!.enumerated().filter { $0.offset % 24 == 0 }.map(\.element)
         XCTAssertEqual(map.entries.map(\.packet), keys.map(\.firstPacket))
         XCTAssertEqual(map.entries.map(\.pts), keys.map { $0.pts & ~0x1FF })
+        // How far into the clip a player has to read to have the whole I-frame:
+        // the sound and tables sent in between count too.
+        XCTAssertEqual(result.entryPoints.map(\.byteLength), keys.map { ($0.lastPacket - $0.firstPacket + 1) * 192 })
+        XCTAssertTrue(keys.allSatisfy { $0.lastPacket - $0.firstPacket + 1 > ($0.payload.count + 183) / 184 + 1 }, "nothing was sent in between")
     }
 
     func testAnIFrameThatFillsTheEncodersBufferStillArrives() throws {
