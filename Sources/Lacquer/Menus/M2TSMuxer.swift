@@ -107,7 +107,6 @@ enum M2TSMuxer {
         /// 27 MHz: the last packet must arrive by then.
         var deadline: Int64
         var label: String
-        var packetCount: Int { (bytes.count + 183) / 184 }
     }
 
     static func mux(_ input: Input, to url: URL) throws -> Result {
@@ -224,13 +223,15 @@ enum M2TSMuxer {
             previous = actual
         }
 
-        // ---- Check deadlines and find where each video frame starts.
+        // ---- Check deadlines and find where each video frame starts and ends.
         var lastArrival = [Int64](repeating: 0, count: pesList.count)
         var firstPacket = [Int](repeating: -1, count: pesList.count)
+        var lastPacket = firstPacket
         for (n, slot) in slots.enumerated() {
             if case .pes(let p, _) = slot.kind {
                 lastArrival[p] = max(lastArrival[p], slot.time)
                 if firstPacket[p] < 0 { firstPacket[p] = n }
+                lastPacket[p] = n
             }
         }
         for (p, pes) in pesList.enumerated() where lastArrival[p] > pes.deadline {
@@ -277,7 +278,8 @@ enum M2TSMuxer {
             let p = videoPESIndex[k]
             return EntryPoint(pts: firstPTS - lead + displayTime(k),
                               sourcePacket: firstPacket[p],
-                              byteLength: pesList[p].packetCount * 192)
+                              // Other streams' packets sent in between count.
+                              byteLength: (lastPacket[p] - firstPacket[p] + 1) * 192)
         }
         return Result(sourcePackets: out.count / 192, entryPoints: entries,
                       firstPTS: firstPTS, endPTS: endPTS)

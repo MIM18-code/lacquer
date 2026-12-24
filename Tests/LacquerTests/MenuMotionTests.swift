@@ -12,6 +12,7 @@ private struct ClipModel {
     struct Unit {
         var pid: Int
         var firstPacket: Int
+        var lastPacket: Int
         /// 27 MHz arrival of its first and last packets.
         var starts: Int64
         var arrives: Int64
@@ -97,10 +98,11 @@ private struct ClipModel {
                 }
                 let pts = stamp(at + 9)
                 let dts = b[at + 7] & 0x40 != 0 ? stamp(at + 14) : pts
-                open[pid] = Unit(pid: pid, firstPacket: n, starts: time, arrives: time, pts: pts, dts: dts, payload: [])
+                open[pid] = Unit(pid: pid, firstPacket: n, lastPacket: n, starts: time, arrives: time, pts: pts, dts: dts, payload: [])
                 at += 9 + Int(b[at + 8])
             }
             open[pid]?.arrives = time
+            open[pid]?.lastPacket = n
             open[pid]?.payload += b[at..<(p + 192)]
         }
         for (pid, unit) in open { units[pid, default: []].append(unit) }
@@ -236,6 +238,10 @@ final class MenuMuxTimingTests: XCTestCase {
         let keys = model.units[ClipModel.videoPID]!.enumerated().filter { $0.offset % 24 == 0 }.map(\.element)
         XCTAssertEqual(map.entries.map(\.packet), keys.map(\.firstPacket))
         XCTAssertEqual(map.entries.map(\.pts), keys.map { $0.pts & ~0x1FF })
+        // How far into the clip a player has to read to have the whole I-frame:
+        // the sound and tables sent in between count too.
+        XCTAssertEqual(result.entryPoints.map(\.byteLength), keys.map { ($0.lastPacket - $0.firstPacket + 1) * 192 })
+        XCTAssertTrue(keys.allSatisfy { $0.lastPacket - $0.firstPacket + 1 > ($0.payload.count + 183) / 184 + 1 }, "nothing was sent in between")
     }
 
     func testAnIFrameThatFillsTheEncodersBufferStillArrives() throws {
@@ -546,6 +552,39 @@ final class MenuClipTests: XCTestCase {
         XCTAssertGreaterThan(rms[6][0], -16)
         XCTAssertLessThan(rms[15][0], rms[6][0] - 8, "fades before the music's own end")
         XCTAssertTrue(rms[17...].allSatisfy { $0[0] < -80 && $0[1] < -80 })
+    }
+
+    /// A flash and a click at one moment of the film stay together in the
+    /// menu, wherever the loop starts and whichever stream starts first.
+    func testTheBackgroundsSoundStaysWithItsPicture() async throws {
+        // Times in seconds into the file; the picture lasts 8 s.
+        for (name, picture, sound, start, moment, expected) in [
+            ("late picture.mkv", 2.0, 0.0, 0.0, 3.0, 1.0),
+            ("late picture.ts", 2, 0, 0, 3, 1),
+            ("start just after the picture's.mkv", 2.5, 0, 3, 4, 1),
+            // Moves back to leave room for the dissolve, which starts right away.
+            ("start in the last moments.mkv", 0, 0, 7.98, 7.1, 7.1 - (8 - 25 * 1001.0 / 24000)),
+            ("late sound.mkv", 0, 2, 1, 3.5, 2.5),
+            ("in step.mkv", 0, 0, 1, 3, 2)
+        ] {
+            let film = try await make(name, [
+                "-itsoffset", "\(picture)", "-f", "lavfi", "-i",
+                "color=black:s=320x180:r=24000/1001:d=8,drawbox=c=white:t=fill:enable='between(t,\(moment - picture),\(moment - picture + 0.3))'",
+                "-itsoffset", "\(sound)", "-f", "lavfi", "-i",
+                "aevalsrc='if(between(t,\(moment - sound),\(moment - sound + 0.3)),0.8*sin(2*PI*2000*t),0)':s=48000:d=\(10 - sound)",
+                "-c:v", "libx264", "-g", "24", "-c:a", "ac3"])
+            let page = page(film, start: start)
+            let y = try await brightness(page, frames: 120)
+            let flash = Double(try XCTUnwrap(y.firstIndex { $0 > 120 }, "\(name): no flash")) * 1001 / 24000
+            let decoded = try await MenuClip(ffmpeg: tools.ffmpeg, workDir: dir).decode(
+                MenuSound(source: film, start: start), menu: [page], seconds: 120 * 1001 / 24000, sources: MenuSourceCache(ffmpeg: tools.ffmpeg))
+            let raw = try Data(contentsOf: try XCTUnwrap(decoded, "\(name): no sound").file)
+            let samples = raw.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+            let click = Double(try XCTUnwrap(samples.firstIndex { abs($0) > 0.2 }, "\(name): no click") / 2) / 48000
+            print("MENU SYNC \(name): flash \(flash), click \(click)")
+            XCTAssertEqual(flash, expected, accuracy: 0.045, "\(name): the picture")
+            XCTAssertEqual(click, expected, accuracy: 0.045, "\(name): the sound")
+        }
     }
 
     func testNoSoundIsSilence() async throws {

@@ -32,15 +32,9 @@ struct MenuSource: Sendable {
     var info: MediaInfo
     /// The file's first timestamp. ffmpeg's `-ss` counts from there.
     var fileStart: Double = 0
-    /// Where the picture ends, counted the same way.
+    /// Where the picture starts and ends, counted the same way.
+    var pictureStart: Double = 0
     var pictureEnd: Double
-
-    init(url: URL, info: MediaInfo, fileStart: Double = 0, pictureEnd: Double? = nil) {
-        self.url = url
-        self.info = info
-        self.fileStart = fileStart
-        self.pictureEnd = pictureEnd ?? info.pictureDuration
-    }
 
     static func probe(_ url: URL, ffmpeg: URL) async throws -> MenuSource {
         guard FileManager.default.fileExists(atPath: url.path) else { throw MenuClipError.missing(url) }
@@ -77,9 +71,12 @@ struct MenuSource: Sendable {
         do { info = try MediaProbe(ffprobe: ffprobe).parse(json) } catch {
             throw MenuClipError.unreadable(url, error.localizedDescription)
         }
-        // The sound can run past the picture, so the file's own length isn't enough.
+        // The sound can start before the picture and run past it, so the
+        // file's own start and length aren't enough. To the millisecond
+        // below, as a loop's start is, so its first frame isn't skipped.
+        let pictureStart = pictures.isEmpty ? 0 : max(0, ((info.videoStartTime - fileStart) * 1000).rounded(.down) / 1000)
         let pictureEnd = pictures.isEmpty ? nil : info.videoDuration.map { info.videoStartTime - fileStart + $0 }
-        return MenuSource(url: url, info: info, fileStart: fileStart, pictureEnd: pictureEnd)
+        return MenuSource(url: url, info: info, fileStart: fileStart, pictureStart: pictureStart, pictureEnd: pictureEnd ?? info.pictureDuration)
     }
 
     var hasPicture: Bool { info.videoStreamIndex >= 0 }
@@ -91,6 +88,10 @@ struct MenuSource: Sendable {
     var speed: Double {
         for rate in [24.0, 25.0] where abs(info.frameRate - rate) < 0.01 { return MenuClip.frameRate / rate }
         return 1
+    }
+
+    func loop(from start: Double, frames: Int) -> MenuLoop {
+        MenuLoop(length: frames, start: start, pictureStart: pictureStart, pictureEnd: pictureEnd, speed: speed)
     }
 }
 
@@ -105,6 +106,9 @@ struct MenuLoop: Equatable, Sendable {
     var length: Int
     /// Frames each dissolve lasts; 0 for a source too short to dissolve.
     var dissolve: Int
+    /// Where in the source the clip's first frame is, in seconds. Not quite
+    /// the start asked for when that's before the picture or at its very end.
+    var begin: Double
     /// Where the source is opened, in seconds.
     var openAt: Double
     /// Frames from there to the clip's first.
@@ -112,19 +116,19 @@ struct MenuLoop: Equatable, Sendable {
     /// Set when the source runs out: this many frames from `openAt` repeat.
     var span: Int?
 
-    init(length: Int, start: Double, pictureEnd: Double, speed: Double) {
+    init(length: Int, start: Double, pictureStart: Double = 0, pictureEnd: Double, speed: Double) {
         let step = speed / MenuClip.frameRate
         // A container's length can be a hair under its last frame's end.
         let slack = 0.05
-        let total = max(1, Int(pictureEnd / step + slack))
+        let total = max(1, Int((pictureEnd - pictureStart) / step + slack))
         self.length = length
         dissolve = min(24, length / 4, total / 3)
         // To the millisecond, as the page's still was read. A start in the
         // file's last moments moves back to leave room for a dissolve.
-        var begin = start.isFinite ? (max(0, start) * 1000).rounded() / 1000 : 0
-        begin = min(begin, max(0, pictureEnd - Double(dissolve + 1) * step))
+        begin = start.isFinite ? (start * 1000).rounded() / 1000 : 0
+        begin = max(pictureStart, min(begin, pictureEnd - Double(dissolve + 1) * step))
         let left = max(1, Int((pictureEnd - begin) / step + slack))
-        let before = Int(begin / step + 1e-6)
+        let before = Int((begin - pictureStart) / step + 1e-6)
 
         if left >= length {
             lead = min(before, dissolve)
@@ -307,7 +311,7 @@ struct MenuClip {
             let source = try await sources.source(motion.source)
             guard source.hasPicture else { throw MenuClipError.unreadable(source.url, "It has no picture.") }
             let filters = MenuPicture(motion: motion, source: source, shrink: shrink)
-            let loop = MenuLoop(length: frames, start: motion.start, pictureEnd: source.pictureEnd, speed: source.speed)
+            let loop = source.loop(from: motion.start, frames: frames)
             inputs = ["-ss", String(format: "%.6f", loop.openAt), "-i", source.url.path]
             graph = "[0:\(source.info.videoStreamIndex)]\(filters.sourceFilters)"
             if let span = loop.span {
@@ -379,11 +383,15 @@ struct MenuClip {
     func decode(_ sound: MenuSound, menu pages: [MenuPage], seconds: Double, sources: MenuSourceCache) async throws -> Sound? {
         let source = try await sources.source(sound.source)
         guard sound.tracks != .silence, let first = source.info.firstAudioStream else { return nil }
-        let start = sound.start.isFinite ? max(0, sound.start) : 0
+        var start = sound.start.isFinite ? max(0, sound.start) : 0
         // Under its own picture the sound has to run at the picture's speed.
         // The tenth of a percent for 24p is too little to notice.
-        let withPicture = pages.contains { $0.motion?.source == sound.source }
-        let speed = withPicture && source.speed < 0.99 ? source.speed : 1
+        let picture = pages.compactMap(\.motion).first { $0.source == sound.source }
+        let speed = picture != nil && source.speed < 0.99 ? source.speed : 1
+        // And start where the picture really starts.
+        if let picture, picture.start == sound.start {
+            start = source.loop(from: picture.start, frames: Self.frames(loopSeconds: seconds)).begin
+        }
 
         // The pipeline's own track mapping, as if the file began at `start`:
         // a track that began earlier is already playing there.

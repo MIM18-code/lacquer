@@ -222,16 +222,18 @@ print('%.2f' % ((max(xs) - min(xs) + 1) / (max(ys) - min(ys) + 1)))" "$OUT/frame
 
 sync() {
     echo "== picture and sound that don't start together"
-    # A flash and a beep at the same moment, 2 s into the file, in a file
-    # whose sound starts 0.5 s after the picture and one where it leads.
-    local name v a flash beep
-    for name in "late 0 0.5" "early 0.5 0"; do
-        read -r name v a <<< "$name"
+    # A flash and a beep at the same moment, 2 s into the file. The sound
+    # starts 0.5 s after the picture in one file and leads in the others, the
+    # last of which opens on a track the disc doesn't use.
+    local name v a spare flash beep
+    for name in "late 0 0.5" "early 0.5 0" "spare 1 0.5 -map 2"; do
+        read -r name v a spare <<< "$name"
         "$FF" "${q[@]}" -f lavfi -i "color=black:s=640x360:r=24:d=4,drawbox=c=white:t=fill:enable='between(t,2-$v,2.2-$v)'" \
             -bf 0 -c:v libx264 -preset ultrafast "$FX/v.mkv"
         "$FF" "${q[@]}" -f lavfi -i "sine=f=1000:d=4:r=48000,volume='between(t,2-$a,2.2-$a)':eval=frame" -c:a pcm_s16le "$FX/a.mkv"
-        "$FF" "${q[@]}" -itsoffset "$v" -i "$FX/v.mkv" -itsoffset "$a" -i "$FX/a.mkv" -map 0 -map 1 -c copy "$FX/$name.mkv"
-        run --mode m2ts --input "$FX/$name.mkv" || continue
+        "$FF" "${q[@]}" -itsoffset "$v" -i "$FX/v.mkv" -itsoffset "$a" -i "$FX/a.mkv" \
+            -f lavfi -i "sine=f=300:d=4:r=48000" -map 0 -map 1 $spare -c copy "$FX/$name.mkv"
+        run --mode m2ts --audio 1 --input "$FX/$name.mkv" || continue
         flash="$("$FF" -hide_banner -i "$OUT/${name}_BluRay.m2ts" -map 0:v -vf blackdetect=d=0.5:pix_th=0.3 -f null - 2>&1 | sed -n 's/.*black_end:\([0-9.]*\).*/\1/p' | head -1)"
         beep="$("$FF" -hide_banner -i "$OUT/${name}_BluRay.m2ts" -map 0:a -af silencedetect=n=-40dB:d=0.5 -f null - 2>&1 | sed -n 's/.*silence_end: \([0-9.]*\).*/\1/p' | head -1)"
         check "$name sound stays with the picture" "$(awk -v f="$flash" -v b="$beep" 'BEGIN { d = b - f; print (f > 0 && d > -0.05 && d < 0.05) ? "yes" : "no (flash " f ", beep " b ")" }')" "yes"

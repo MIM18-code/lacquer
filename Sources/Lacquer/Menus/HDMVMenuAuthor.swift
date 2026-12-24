@@ -10,6 +10,9 @@ import Foundation
 /// - Movie object 0 is the film (title 1). It plays 00000.mpls from the
 ///   chapter mark in GPR0 (0 = the start), with subtitles shown if GPR2 is 1,
 ///   and goes back to the first menu page when the film ends.
+/// - A title moves GPR0 or GPR3 to GPR1 and clears it before it plays.
+///   Registers last until the disc comes out, so the player's own title
+///   search would otherwise repeat what the last button asked for.
 /// - Movie object 1 + p selects page p's default button, then plays its
 ///   playlist (01000 + p) in a loop. The page's IG composition names no
 ///   default button, so the player uses that stored selection, and a loop
@@ -28,6 +31,8 @@ struct HDMVMenuAuthor {
 
     static let filmPlaylist = 0
     static let chapterRegister = 0
+    /// What the title now playing was asked for: its chapter or caller.
+    static let takenRegister = 1
     static let subtitleRegister = 2
     static let callerRegister = 3
     /// 1080p23.976: every BD player supports it, whatever the film's format.
@@ -40,7 +45,8 @@ struct HDMVMenuAuthor {
     static let maxLoopSeconds: Double = 600
 
     /// Extras take the numbers between the film and the menu pages.
-    static let maxExtras = 999
+    /// With the film they make 999 titles, the most a disc can have.
+    static let maxExtras = 998
     static func extraPlaylist(_ extra: Int) -> Int { 1 + extra }
     static func menuPlaylist(page: Int) -> Int { 1000 + page }
     static func menuObject(page: Int) -> Int { 1 + page }
@@ -76,6 +82,11 @@ struct HDMVMenuAuthor {
             + (loops ? [.goto(line + 1)] : [])
     }
 
+    /// Moves what a button asked for into `takenRegister`, and forgets it.
+    private static func take(_ register: Int) -> [NavCommand] {
+        [.move(register: takenRegister, from: register), .move(register: register, value: 0)]
+    }
+
     static func navigation(for menu: DiscMenu, film: PlaylistSummary, extras: Int = 0) throws -> Navigation {
         guard (0...maxExtras).contains(extras) else {
             throw MenuError.invalid("the disc has \(extras) extras, and \(maxExtras) is the most")
@@ -100,10 +111,11 @@ struct HDMVMenuAuthor {
                       .ifEqual(register: subtitleRegister, value: 1),
                       .setSubtitleStream(1, displayed: true)]
         }
+        film0 += take(chapterRegister)
         let k = film0.count
-        film0 += [.ifEqual(register: chapterRegister, value: 0),
+        film0 += [.ifEqual(register: takenRegister, value: 0),
                   .goto(k + 4),
-                  .playPlaylist(filmPlaylist, markInRegister: chapterRegister),
+                  .playPlaylist(filmPlaylist, markInRegister: takenRegister),
                   .goto(k + 5),
                   .playPlaylist(filmPlaylist),
                   .jumpObject(first)]
@@ -162,12 +174,12 @@ struct HDMVMenuAuthor {
         }
         var titles = [IndexTable.Entry(movieObject: 0, interactive: false)]
         for (n, buttons) in callers.enumerated() {
-            var play: [NavCommand] = [.playPlaylist(extraPlaylist(n))]
+            var play = take(callerRegister) + [.playPlaylist(extraPlaylist(n))]
             var back: [NavCommand] = []
             let backStart = play.count + 2 * buttons.count + 1
             for (k, caller) in buttons.enumerated() {
                 let line = backStart + back.count
-                play += [.ifEqual(register: callerRegister, value: k + 1), .goto(line)]
+                play += [.ifEqual(register: takenRegister, value: k + 1), .goto(line)]
                 // Also with a still menu, which would otherwise run on into
                 // the next caller's page if a player ever left the still.
                 back += show(page: caller.page, button: caller.button, loops: true, at: line)
@@ -178,6 +190,41 @@ struct HDMVMenuAuthor {
         let menuEntry = IndexTable.Entry(movieObject: first, interactive: true)
         let index = IndexTable(firstPlayback: menuEntry, topMenu: menuEntry, titles: titles)
         return Navigation(objects: objects, index: index, buttonCommands: commands, neighbours: neighbours)
+    }
+
+    // MARK: - Checking
+
+    /// Throws whatever `author` would, before the encode instead of after it.
+    /// Every page's graphics are built, and the background and the sound are
+    /// each made for a second.
+    func check(_ menu: DiscMenu, film: PlaylistSummary, extras: Int, workDir: URL, logger: RunLogger? = nil) async throws {
+        let nav = try Self.navigation(for: menu, film: film, extras: extras)
+        for p in menu.pages.indices {
+            try Task.checkCancellation()
+            _ = try Self.graphics(of: menu, page: p, nav: nav)
+        }
+        let maker = MenuClip(ffmpeg: ffmpeg, workDir: workDir, logger: logger)
+        let sources = MenuSourceCache(ffmpeg: ffmpeg)
+        if let sound = menu.sound {
+            _ = try await maker.decode(sound, menu: menu.pages, seconds: 1, sources: sources)
+        }
+        // Pages that share a background differ only in what's drawn over it.
+        var tried = Set<URL>()
+        for page in menu.pages {
+            guard let motion = page.motion, tried.insert(motion.source).inserted else { continue }
+            try await maker.render(page, frames: 24, name: "menu-check", sources: sources, output: ["-f", "null", "-"])
+        }
+    }
+
+    /// A page's buttons as the player draws and runs them.
+    private static func graphics(of menu: DiscMenu, page p: Int, nav: Navigation) throws -> IGDisplaySet {
+        let buttons = menu.pages[p].buttons.enumerated().map { b, button in
+            let links = nav.neighbours[p][b]
+            return IGSEncoder.Button(rect: button.rect, normal: button.normal, selected: button.selected,
+                                     activated: button.activated, up: links[0], down: links[1],
+                                     left: links[2], right: links[3], commands: nav.buttonCommands[p][b])
+        }
+        return try IGSEncoder.displaySet(buttons: buttons, defaultButton: nil)
     }
 
     // MARK: - Authoring
@@ -291,13 +338,7 @@ struct HDMVMenuAuthor {
             let units = M2TSMuxer.accessUnits(h264: try Data(contentsOf: h264))
             guard units.count == frames else { throw MenuClipError.shortClip(frames: units.count, wanted: frames) }
 
-            let buttons = page.buttons.enumerated().map { b, button in
-                let links = nav.neighbours[p][b]
-                return IGSEncoder.Button(rect: button.rect, normal: button.normal, selected: button.selected,
-                                         activated: button.activated, up: links[0], down: links[1],
-                                         left: links[2], right: links[3], commands: nav.buttonCommands[p][b])
-            }
-            let display = try IGSEncoder.displaySet(buttons: buttons, defaultButton: nil)
+            let display = try Self.graphics(of: menu, page: p, nav: nav)
             map.pages.append(MenuMap.Page(
                 playlist: number, defaultButton: page.defaultButton, paletteSize: display.paletteSize,
                 graphicsBytes: display.codedBytes,

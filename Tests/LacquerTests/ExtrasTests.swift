@@ -80,24 +80,28 @@ final class ExtrasTests: XCTestCase {
     private let film = PlaylistSummary(markCount: 2, subtitleStreams: 0, audioStreams: 1)
 
     /// Runs a movie object the way a player does, up to `limit` playlists.
-    private func playlists(_ object: MovieObject, registers: [Int: Int], limit: Int) -> (played: [Int], button: Int?, jump: Int?) {
-        var played: [Int] = [], button: Int?, line = 0
+    /// `mark` is the chapter mark the last one started from.
+    private func playlists(_ object: MovieObject, registers: inout [Int: Int], limit: Int) -> (played: [Int], mark: Int, button: Int?, jump: Int?) {
+        var played: [Int] = [], mark = 0, button: Int?, line = 0
         while line < object.commands.count {
             let c = object.commands[line]
             line += 1
             switch c.opcode {
-            case NavCommand.playPlaylist(0).opcode:
+            case NavCommand.playPlaylist(0).opcode, NavCommand.playPlaylist(0, markInRegister: 0).opcode:
                 played.append(Int(c.destination))
-                if played.count == limit { return (played, button, nil) }
+                mark = c.opcode == NavCommand.playPlaylist(0).opcode ? 0 : registers[Int(c.source), default: 0]
+                if played.count == limit { return (played, mark, button, nil) }
             case NavCommand.setButtonPage(button: 0, page: 0).opcode: button = Int(c.destination & 0xFFFF)
             case NavCommand.goto(0).opcode: line = Int(c.destination)
-            case NavCommand.jumpObject(0).opcode: return (played, button, Int(c.destination))
+            case NavCommand.jumpObject(0).opcode: return (played, mark, button, Int(c.destination))
             case NavCommand.ifEqual(register: 0, value: 0).opcode:
-                if registers[Int(c.destination)] != Int(c.source) { line += 1 }
+                if registers[Int(c.destination), default: 0] != Int(c.source) { line += 1 }
+            case NavCommand.move(register: 0, value: 0).opcode: registers[Int(c.destination)] = Int(c.source)
+            case NavCommand.move(register: 0, from: 0).opcode: registers[Int(c.destination)] = registers[Int(c.source), default: 0]
             default: XCTFail("unexpected command \(c)")
             }
         }
-        return (played, button, nil)
+        return (played, mark, button, nil)
     }
 
     func testAnExtraReturnsToTheButtonThatStartedIt() throws {
@@ -115,9 +119,8 @@ final class ExtrasTests: XCTestCase {
                     guard case .playExtra(let n) = button.action else { continue }
                     let commands = nav.buttonCommands[p][b]
                     XCTAssertEqual(commands.last, .jumpTitle(2 + n))
-                    let caller = Int(commands[0].source)
-                    let run = playlists(nav.objects[nav.index.titles[1 + n].movieObject],
-                                        registers: [HDMVMenuAuthor.callerRegister: caller], limit: 4)
+                    var registers = [HDMVMenuAuthor.callerRegister: Int(commands[0].source)]
+                    let run = playlists(nav.objects[nav.index.titles[1 + n].movieObject], registers: &registers, limit: 4)
                     XCTAssertEqual(run.played, [1 + n] + Array(repeating: 1000 + p, count: 3))
                     XCTAssertEqual(run.button, b)
                     checked += 1
@@ -125,9 +128,41 @@ final class ExtrasTests: XCTestCase {
             }
             XCTAssertEqual(checked, 3)
             // Reached from the player's own title list: nothing to go back to.
-            let direct = playlists(nav.objects[5], registers: [:], limit: 4)
+            var registers: [Int: Int] = [:]
+            let direct = playlists(nav.objects[5], registers: &registers, limit: 4)
             XCTAssertEqual(direct.played, [2])
             XCTAssertEqual(direct.jump, 1)
+        }
+    }
+
+    /// The remote's own title search runs a title without a button setting
+    /// anything first. Players keep their registers from title to title, so
+    /// what the last button asked for mustn't still be there.
+    func testATitleSearchDoesNotRepeatTheLastButton() throws {
+        let menu = MenuDemo.make(title: "T", chapterTimes: [0, 20], subtitles: false, extras: ["Trailer", "Making Of"])
+        let nav = try HDMVMenuAuthor.navigation(for: menu, film: film, extras: 2)
+        var registers: [Int: Int] = [:]
+        func press(_ action: MenuAction) throws {
+            for (p, page) in menu.pages.enumerated() {
+                guard let b = page.buttons.firstIndex(where: { $0.action == action }) else { continue }
+                for c in nav.buttonCommands[p][b] where c.opcode == NavCommand.move(register: 0, value: 0).opcode {
+                    registers[Int(c.destination)] = Int(c.source)
+                }
+                return
+            }
+            XCTFail("no button for \(action)")
+        }
+        let filmObject = nav.objects[0], trailer = nav.objects[nav.index.titles[1].movieObject], makingOf = nav.objects[nav.index.titles[2].movieObject]
+
+        try press(.playChapter(1))
+        // Stopped in the middle, as Top Menu does.
+        XCTAssertEqual(playlists(filmObject, registers: &registers, limit: 1).mark, 1)
+        XCTAssertEqual(playlists(filmObject, registers: &registers, limit: 1).mark, 0, "a title search starts at the beginning")
+
+        try press(.playExtra(0))
+        XCTAssertEqual(playlists(trailer, registers: &registers, limit: 1).played, [1])
+        for extra in [makingOf, trailer] {
+            XCTAssertEqual(playlists(extra, registers: &registers, limit: 2).jump, 1, "goes to the first page, not back to a button")
         }
     }
 
@@ -139,6 +174,9 @@ final class ExtrasTests: XCTestCase {
         XCTAssertNoThrow(try HDMVMenuAuthor.navigation(for: menu, film: film, extras: 1))
         // Playlist 01000 is the first menu page.
         XCTAssertThrowsError(try HDMVMenuAuthor.navigation(for: menu, film: film, extras: 1000))
+        // The film and 998 extras are the 999 titles a disc can have.
+        XCTAssertEqual(try HDMVMenuAuthor.navigation(for: menu, film: film, extras: 998).index.titles.count, 999)
+        XCTAssertThrowsError(try HDMVMenuAuthor.navigation(for: menu, film: film, extras: 999))
     }
 
     // MARK: Folder merge

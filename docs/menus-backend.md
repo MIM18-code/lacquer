@@ -20,10 +20,10 @@ M2TS-only output ignores the menu and the extras, and the plan says so. Extras w
 
 The pipeline works in this order: check every input, render the menu, encode and mux each extra, encode the film, author the disc.
 
-- **Checks first.** The film, every extra, the subtitles and the menu's own files have to be there. The film and extras are probed again and compared with what they were when added (`EncodePipeline.encodesTheSame`). The menu's navigation is worked out once as a rehearsal, so a button that points nowhere fails here as well.
+- **Checks first.** The film, every extra, the subtitles and the menu's own files have to be there. The film and extras are probed again and compared with what they were when added (`EncodePipeline.encodesTheSame`). Once the menu is drawn, `HDMVMenuAuthor.check` rehearses writing it: navigation, every page's graphics, and a second each of the moving background and the sound. So whatever the writer would refuse, such as a button off the frame or graphics too big for a player, stops the disc before the encode and not after it.
 - **Extras before the film.** They're short, so whatever is wrong with one shows up before the hours the film takes. Failures and log sections name the extra.
 - **Muxing.** tsMuxeR writes one title per run, so each extra is muxed into a folder of its own with `--mplsOffset` and `--m2tsOffset` set to its number. `BDMVAuthor.moveTitle` then moves its clip, clip info and playlist, and their `BACKUP` copies, into the film's folder. tsMuxeR's index and movie objects for it are dropped.
-- **Numbers.** 00000 is the film, 00001 to 00999 the extras, 01000 up the menu pages.
+- **Numbers.** 00000 is the film, 00001 to 00998 the extras, 01000 up the menu pages. The film and 998 extras are 999 titles, the most a disc can have.
 - **Size.** One video bitrate covers the film and extras. Sound is counted per title, because a 5.1 extra takes more than a stereo film. The free-space check and the progress bar go by the total. A disc that still comes out over capacity gets a warning in the log.
 
 ## Why not tsMuxeR for the menus
@@ -40,9 +40,11 @@ tsMuxeR 2.7.0 has no IG input. Its graphics reader (`pgsStreamReader.cpp`) passe
 | `setSubtitles(on:)` | GPR2 = 1 or 0, re-select the button |
 | `playExtra(n)` | GPR3 = which of extra n's buttons this is, Jump Title 2 + n |
 
-The film object turns PG stream 1 on or off from GPR2. It plays 00000.mpls from the mark in GPR0, or from the start when GPR0 is 0, and returns to the first page when the film ends. Button commands can't start playlists themselves, so they go through the film title. Chapter n is playlist mark n. tsMuxeR writes one mark per entry in `plan.chapterTimes`.
+The film object turns PG stream 1 on or off from GPR2. It moves GPR0 to GPR1 and clears GPR0, plays 00000.mpls from the mark in GPR1, or from the start when that's 0, and returns to the first page when the film ends. Button commands can't start playlists themselves, so they go through the film title. Chapter n is playlist mark n. tsMuxeR writes one mark per entry in `plan.chapterTimes`.
 
-An extra's object plays its playlist, then looks at GPR3. Each button that can start the extra has a number, counted from 1 through the pages in order. The object has a loop of its own for each one, which shows that button's page with that button selected. So the viewer lands on the page they left, on the extra they just watched. GPR3 holds something else when the title was opened from the player's own title search, and then the disc goes to the first page. The object only uses commands the film and page objects already use (compare, GoTo, SetButtonPage, PlayPL, Jump Object).
+An extra's object moves GPR3 to GPR1 and clears GPR3, plays its playlist, then looks at GPR1. Each button that can start the extra has a number, counted from 1 through the pages in order. The object has a loop of its own for each one, which shows that button's page with that button selected. So the viewer lands on the page they left, on the extra they just watched. GPR1 is 0 when the title was opened from the player's own title search, and then the disc goes to the first page. The object only uses commands the film and page objects already use (Move, compare, GoTo, SetButtonPage, PlayPL, Jump Object).
+
+A title search starts a title's object without a button, and registers keep their values until the disc comes out. That's why both kinds of title take their register and clear it. Without that, a search for title 1 after a scene had been picked started the film at that scene again, and an extra found by search ended on the button that last started it. The register is cleared before the playlist starts, because nothing after PlayPL runs when the viewer leaves with Top Menu. GPR2 is kept on purpose: subtitles stay the way they were set.
 
 Chapters sit on IDR frames. `EncodePlan.chapters` is the one list the encoder, the playlist and the menu use: chapter times snap to frame starts, the film encode forces a keyframe at each one, and the mark is rounded up to the millisecond. A chapter in the last half second is left out. tsMuxeR converts a mark to 45 kHz ticks and rounds down, which put about one time in twelve a tick before its keyframe, and players then started up to a second early. The meta file now gives ten microseconds more than the time, which is always enough and never a whole tick. `e2e_test.sh` reads the marks and keyframes back from finished discs and compares them.
 
@@ -58,14 +60,14 @@ A player runs a button's commands on its next read of the disc. A second activat
 - **Loop.** The clip opens on the frame at `start` and its last second dissolves into the second before `start`, so the last frame leads into the first. With `start` at 0 there's nothing before it, so the first frame holds under the dissolve. A source that runs out dissolves back to up to a loop's length before its end and carries on. That case renders a copy of the stretch it needs first, so a two second clip isn't decoded thirty times.
 - **Rate.** 24p and 25p play at 23.976 frame for frame. Music taken from the same 25p file is slowed with it, pitch kept. Other rates drop frames. Interlaced sources go through their fields, which drops more evenly.
 - **Encode.** CRF 17, peak 15 Mbit/s with a 15 Mbit buffer, closed one-second GOPs, up to three B-frames that nothing refers to, four slices, level 4.1. Noise at the peak comes to about 16 Mbit/s with the sound and transport stream.
-- **Sound.** Decoded once from `start` through the pipeline's track mapping, folded to stereo, limited to -1.5 dBFS, scaled by `volume`, 0.4 s fade in, 2 s fade out before the loop point or the end of the music, whichever is first.
+- **Sound.** Decoded once from `start`, or from where the picture really starts when that's its own sound, through the pipeline's track mapping, folded to stereo, limited to -1.5 dBFS, scaled by `volume`, 0.4 s fade in, 2 s fade out before the loop point or the end of the music, whichever is first.
 
 `Tests/LacquerTests/MenuMotionTests.swift` has a model of the player's buffers (`ClipModel`). It reads a clip's packets and fails when a frame arrives after its decode time, a buffer overflows, PCR and arrival times differ, or packets come faster than 48 Mbit/s. It runs on a synthetic minute at the peak rate and on clips authored from noisy moving video. `Scripts/menu-check/motion_check.sh LACQUER OUT_DIR` authors a whole disc with `--menu-demo --menu-motion` and checks the clip and its navigation.
 
 ## Contract notes for the designer
 
 - `setSubtitles` buttons are rejected when the film has no subtitle track, `playChapter(n)` when n is past the last chapter, and `playExtra(n)` when the disc has no extra n. `MenuContent.extras` holds the extras that go on the disc, in title order.
-- Each page's button images share one palette of 255 colours plus transparent. Pages with more colours are median-cut reduced, without dithering. Flat colours and clean alpha look best.
+- Each page's button images share one palette of 254 colours plus transparent. Entry 255 is never used, because players draw it as transparent. Pages with more colours are median-cut reduced, without dithering. Flat colours and clean alpha look best.
 - Every state image must match its button's `rect` size, and the rect must lie inside 1920×1080. Fractional rects are rounded.
 - `loopSeconds` above 0 loops the background clip. 0 or less plays a one-second clip and holds it with an infinite still (`--menu-demo --menu-loop 0`).
 - Menus are always 1080p23.976, whatever the film's format.
@@ -80,6 +82,7 @@ It checks any menu, not only the demo. When the headless CLI authors a menu it w
 - Every up/down/left/right edge moves the selection where the map says. A missing edge leaves it alone.
 - Every button does what its action says. Play starts the film at 0 s in chapter 1. A chapter button starts its chapter at its time. A page button opens that page. Subtitles On/Off keep the menu up, and the film then plays with PG stream 1 shown or hidden.
 - An extra's button starts its title from the beginning. When the extra ends, the page it was started from is back with that button selected. Top Menu from inside it opens the first page. Every extra has a button, and its playlist is as long as its source.
+- After a chapter button and Top Menu, a title search for the film starts it from the beginning. After an extra's button and Top Menu, a title search for the extra ends on the first page.
 - Top Menu from the film returns to the first page. The selection survives the menu loop restarting, or a still menu holds.
 
 It makes no assumption about a page's clip, which can be a still or moving, silent or with sound, and can start over during any check.

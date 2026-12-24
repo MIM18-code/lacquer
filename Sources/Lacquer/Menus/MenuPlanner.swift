@@ -155,8 +155,9 @@ extension PlannedPage {
 enum MenuNavigation {
     /// Picks, for each button and direction, the nearest button that lies
     /// that way. Left and right only reach buttons on the same row (so a
-    /// tile on the row above doesn't count); up and down take anything
-    /// above or below, preferring what's directly in line. In line means
+    /// tile on the row above doesn't count), and up and down only buttons
+    /// off it: neighbours whose names take one line and two have different
+    /// centres. Up and down prefer what's directly in line. In line means
     /// sharing some width, so a list whose rows differ in length still
     /// steps one row at a time.
     static func neighbours(for rects: [CGRect]) -> [MenuNeighbours] {
@@ -167,13 +168,13 @@ enum MenuNavigation {
             for j in rects.indices where j != i {
                 let d = center(rects[j])
                 let dx = d.x - c.x, dy = d.y - c.y
-                // Sideways moves stay on the same row: the rects must share some height.
+                // On the same row, the rects share some height.
                 let sameRow = rects[i].minY < rects[j].maxY && rects[j].minY < rects[i].maxY
                 if dx > 1, sameRow { consider(.right, dx + 2 * abs(dy), j, &best) }
                 if dx < -1, sameRow { consider(.left, -dx + 2 * abs(dy), j, &best) }
                 let apart = max(0, rects[i].minX - rects[j].maxX, rects[j].minX - rects[i].maxX)
-                if dy > 1 { consider(.down, dy + 3 * apart + 0.1 * abs(dx), j, &best) }
-                if dy < -1 { consider(.up, -dy + 3 * apart + 0.1 * abs(dx), j, &best) }
+                if dy > 1, !sameRow { consider(.down, dy + 3 * apart + 0.1 * abs(dx), j, &best) }
+                if dy < -1, !sameRow { consider(.up, -dy + 3 * apart + 0.1 * abs(dx), j, &best) }
             }
             n.right = best[.right]?.index
             n.left = best[.left]?.index
@@ -718,12 +719,12 @@ enum MenuPlanner {
         var decor: [PlannedDecor] = []
 
         let head = headerBlock(header, style: style, width: column.width - 400)
-        let baseline = (safe.minY + head.inkTop).rounded(.up)
+        let number = indicator.map { TypeBlock.line($0, font: style.labelFont, tracking: 1) }
+        let baseline = (safe.minY + max(head.inkTop, number?.inkTop ?? 0)).rounded(.up)
         texts.append(PlacedText(role: .header, block: head, x: column.minX, baseline: baseline, width: column.width,
                                 align: centred ? .center : .left))
-        if let indicator {
-            texts.append(PlacedText(role: .indicator, block: TypeBlock.line(indicator, font: style.labelFont, tracking: 1),
-                                    x: column.minX, baseline: baseline, width: column.width, align: .right))
+        if let number {
+            texts.append(PlacedText(role: .indicator, block: number, x: column.minX, baseline: baseline, width: column.width, align: .right))
         }
         var top = baseline + max(head.inkBottom, 14).rounded(.up) + 20
         if style.mainLayout == .centredCard {
@@ -738,9 +739,13 @@ enum MenuPlanner {
                                    gap: style.selection == .dash ? 84 : 48, centred: centred)
         let navTop = safe.maxY - row.size.height
         var navButtons = row.buttons(at: CGPoint(x: column.minX, y: navTop), nav)
-        if !centred, style.selection != .dash, let last = navButtons.last, navButtons.count > 1 {
-            let shift = column.maxX - last.rect.maxX
-            for i in navButtons.indices.dropFirst() { navButtons[i].rect.origin.x += shift }
+        if !centred, style.selection != .dash {
+            // Row by row: long words can leave Previous next to Main Menu and
+            // Next on its own below.
+            let ends = Dictionary(grouping: navButtons, by: \.rect.minY).mapValues { $0.map(\.rect.maxX).max() ?? 0 }
+            for i in navButtons.indices.dropFirst() {
+                navButtons[i].rect.origin.x += column.maxX - ends[navButtons[i].rect.minY, default: column.maxX]
+            }
         }
 
         let area = CGRect(x: safe.minX, y: top, width: safe.width, height: navTop - 30 - top)
@@ -955,18 +960,20 @@ enum MenuPlanner {
             return button(tile, rect, CGRect(origin: CGPoint(x: rect.minX + ringMargin, y: rect.minY + ringMargin), size: thumb), labels)
         }
         let tileCount = buttons.count
+        let amongTiles = MenuNavigation.neighbours(for: buttons.map(\.rect))
         buttons += navButtons
         var neighbours = MenuNavigation.neighbours(for: buttons.map(\.rect))
         // Left from any first tile leads into the panel, and Right out of it.
-        for i in 0..<tileCount where neighbours[i].left == nil { neighbours[i].left = tileCount }
+        for i in 0..<tileCount {
+            if neighbours[i].left == nil { neighbours[i].left = tileCount }
+            neighbours[i].up = amongTiles[i].up
+            neighbours[i].down = amongTiles[i].down
+        }
         for i in tileCount..<buttons.count {
             neighbours[i].right = min(grid.columns * ((tileCount - 1) / grid.columns), tileCount - 1)
             // Up and Down stay in the panel's own list.
             neighbours[i].up = i > tileCount ? i - 1 : nil
             neighbours[i].down = i < buttons.count - 1 ? i + 1 : nil
-        }
-        for i in 0..<tileCount {
-            if let down = neighbours[i].down, down >= tileCount { neighbours[i].down = nil }
         }
         return PlannedPage(kind: kind, buttons: buttons, neighbours: neighbours, texts: texts, decor: [], panel: panel)
     }
