@@ -57,6 +57,20 @@ enum MenuDemo {
         return DiscMenu(pages: pages)
     }
 
+    /// Puts a stretch of a film behind the main page, and its sound under
+    /// every page.
+    static func addMotion(to menu: inout DiscMenu, film: URL, start: Double) {
+        let ctx = context(width: Int(frame.width), height: Int(frame.height))
+        let shade = [CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.7), CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0)]
+        let gradient = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: shade as CFArray, locations: [0, 1])!
+        ctx.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 1200, y: 0), options: [])
+        drawText("Moving menu", in: ctx, size: 96, color: CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1),
+                 at: CGPoint(x: 160, y: frame.height - 230), centered: false)
+        menu.pages[0].motion = MenuMotion(source: film, start: start, placement: CGRect(origin: .zero, size: frame),
+                                          overlay: ctx.makeImage()!)
+        menu.sound = MenuSound(source: film, start: start, volume: 0.8)
+    }
+
     static func timeLabel(_ seconds: Double) -> String {
         let t = Int(seconds.rounded())
         return t >= 3600

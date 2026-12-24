@@ -388,7 +388,7 @@ final class M2TSMuxerTests: XCTestCase {
     }
 
     func testJustInTimeMeetsDeadlines() {
-        let times = M2TSMuxer.justInTime(counts: [3, 2], deadlines: [100_000, 101_000])
+        let times = M2TSMuxer.justInTime(counts: [3, 2], deadlines: [100_000, 101_000], spacing: 2030)
         XCTAssertEqual(times[1], [101_000 - 2030, 101_000])
         XCTAssertEqual(times[0].last!, 101_000 - 2 * 2030, "pushed back by the next frame's packets")
         XCTAssertEqual(times[0][1] - times[0][0], 2030)
