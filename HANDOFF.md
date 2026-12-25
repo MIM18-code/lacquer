@@ -12,7 +12,9 @@ State of the project after the session that took it from a one-off build for a f
 
 **Published 2026-12-03:** Lacquer 0.3.0 beta (build 6), the December polish pass.
 
-**0.4.0 beta (build 7), 2026-12-24:** the menu studio pass below. Notes are in `docs/release-notes-0.4.0-beta.md`.
+**Published 2026-12-24:** Lacquer 0.4.0 beta (build 7), the menu studio pass below. Notes are in `docs/release-notes-0.4.0-beta.md`.
+
+**0.5.0 beta (build 8), 2026-12-24:** disc burning, untried on a real burner. Notes are in `docs/release-notes-0.5.0-beta.md`.
 
 - Builds clean with `swift build -Xswiftc -warnings-as-errors`. The unit tests and the end-to-end gate (`Scripts/e2e_test.sh`) pass.
 - `packaging/make_dmg.sh` produces a Developer ID signed, notarized and stapled DMG (Apple accepted it with the `backlot-notary` profile).
