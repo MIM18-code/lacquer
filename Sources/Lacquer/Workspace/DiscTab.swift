@@ -290,6 +290,9 @@ private struct DoneView: View {
                             .help("Open the full record of what happened (⌘L)")
                     }
                     Button("Show in Finder") { coordinator.showInFinder(output) }
+                    if mode != .m2tsOnly {
+                        BurnButton(burner: coordinator.burner, disc: output)
+                    }
                 }
                 .padding(12)
                 .panelBackground()
@@ -308,9 +311,9 @@ private struct DoneView: View {
         let check = " Play the first disc all the way through before you make copies."
         switch mode {
         case .bdmvFolder:
-            return "Burn the folder to a blank Blu-ray disc with Toast or another Blu-ray burning app, and leave the files inside it as they are." + check
+            return "Burn it to a blank Blu-ray disc. If you use another burning app, leave the files inside the folder as they are." + check
         case .iso:
-            return "Burn the image with an app that writes disc images, or send it to a duplicator." + check
+            return "Burn it to a blank Blu-ray disc, or send the image to a duplicator." + check
         case .m2tsOnly:
             return "Bring the file into Toast to add a menu and burn the disc." + check
         }
@@ -329,6 +332,22 @@ private struct DoneView: View {
             }
             return total
         }.value
+    }
+}
+
+private struct BurnButton: View {
+    @ObservedObject var burner: BurnModel
+    let disc: URL
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button("Burn…") {
+            burner.choose(disc)
+            openWindow(id: BurnWindow.id)
+        }
+        .buttonStyle(PrimaryButtonStyle())
+        .disabled(burner.isBusy)
+        .help(burner.isBusy ? "Another burn is going on. File > Burn a Disc shows it." : "Write this disc to a blank BD-R or a BD-RE")
     }
 }
 
@@ -649,8 +668,8 @@ private struct EveryDiscPanel: View {
 
     private var outputNote: String {
         switch coordinator.settings.outputMode {
-        case .bdmvFolder: return "A folder to burn with Toast or any Blu-ray burning app."
-        case .iso: return "One disc image for a duplicator or a burning app."
+        case .bdmvFolder: return "A folder to burn here or with another Blu-ray app."
+        case .iso: return "One disc image to burn here or send to a duplicator."
         case .m2tsOnly: return "One video file to author in Toast. No chapters, menu or extras."
         }
     }

@@ -87,7 +87,7 @@ enum Snapshot {
             scene("min", size: NSSize(width: 1000, height: 680)) { furnish($0) },
             scene("min-extras", size: NSSize(width: 1000, height: 680), light: true) { furnish($0); $0.tab = .extras },
             scene("large", size: NSSize(width: 1600, height: 1000)) { furnish($0); $0.showsActivity = true }
-        ] + MenuStudioSnapshots.scenes + ChaptersSnapshots.scenes
+        ] + MenuStudioSnapshots.scenes + ChaptersSnapshots.scenes + BurnSnapshots.scenes
 
         guard let defaults = UserDefaults(suiteName: suiteName) else { return 1 }
         defer { defaults.removePersistentDomain(forName: suiteName) }

@@ -270,6 +270,11 @@ final class Locked<T>: @unchecked Sendable {
     private let lock = NSLock()
     init(_ value: T) { self.value = value }
 
+    var current: T {
+        lock.lock(); defer { lock.unlock() }
+        return value
+    }
+
     /// Stores `newValue` and returns the previous value.
     func swap(_ newValue: T) -> T {
         lock.lock(); defer { lock.unlock() }

@@ -1,7 +1,7 @@
 import AppKit
 import UserNotifications
 
-/// The end-of-queue notification and the Dock badge.
+/// The notifications for a finished queue or burn, and the Dock badge.
 ///
 /// `UNUserNotificationCenter.current()` raises an exception in a process
 /// without an app bundle (`swift run`, `--snapshot`, `--headless`), so every
@@ -26,17 +26,34 @@ enum Notifier {
     /// enough.
     static func queueFinished(done: Int, failed: Int, names: [String]) {
         guard done + failed > 0 else { return }
-        if NSApp.isActive || !isAvailable {
-            NSApp.requestUserAttention(.informationalRequest)
+        post(summary(done: done, failed: failed, names: names), id: "queue-finished")
+    }
+
+    static func burnFinished(copies: Int, name: String) {
+        post((copies == 1 ? "Disc burned: \(name)" : "\(copies) discs burned: \(name)",
+              "Play the first one all the way through before you make more."), id: "burn")
+    }
+
+    static func burnNeedsDisc(done: Int, of copies: Int, name: String) {
+        post(("Put in the next blank disc", "\(done) of \(copies) burned: \(name)"), id: "burn")
+    }
+
+    static func burnFailed(name: String) {
+        post(("Burning failed: \(name)", "Open Lacquer to see what went wrong."), id: "burn")
+    }
+
+    private static func post(_ message: (title: String, body: String), id: String) {
+        // No app at all in unit tests.
+        guard let app = NSApp else { return }
+        if app.isActive || !isAvailable {
+            app.requestUserAttention(.informationalRequest)
             return
         }
-        let message = summary(done: done, failed: failed, names: names)
         let content = UNMutableNotificationContent()
         content.title = message.title
         content.body = message.body
         content.sound = .default
-        let request = UNNotificationRequest(identifier: "queue-finished-\(UUID().uuidString)",
-                                            content: content, trigger: nil)
+        let request = UNNotificationRequest(identifier: "\(id)-\(UUID().uuidString)", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request) { _ in }
     }
 
