@@ -17,6 +17,12 @@ State of the project after the session that took it from a one-off build for a f
 - Builds clean with `swift build -Xswiftc -warnings-as-errors`. The unit tests and the end-to-end gate (`Scripts/e2e_test.sh`) pass.
 - `packaging/make_dmg.sh` produces a Developer ID signed, notarized and stapled DMG (Apple accepted it with the `backlot-notary` profile).
 
+## December 2026: burning
+
+`Sources/Lacquer/Burn`. `AppleBurnEngine` drives DiscRecording; `ImageTrackProducer` hands it the ISO's 2048-byte sectors, with the track values Apple's own data tracks use, and compares what the engine reads back. `hdiutil burn` wasn't used because it can add a partition map or rebuild the file system. `BurnModel` holds the states and knows only the `BurnEngine` protocol; `SampleBurnEngine` stands in for a burner in tests and `--snapshot --only burn`.
+
+Tested without hardware: every sector the producer hands over against the file, the track through DiscRecording's own production rehearsal, the image checks, and each state with the stand-in burner.
+
 ## October 2026: packaging and pipeline
 
 **Packaging** (`packaging/`, done by a subagent):
@@ -145,7 +151,7 @@ Kept for the reasons behind it. The menu studio pass above replaced the rows, si
 ## Still owed
 
 1. **Name clearance.** A web search found no software called Lacquer; a USPTO TSDR search in classes 9 and 42 hasn't been done.
-2. **Hardware test.** Burn a BD-R from each output mode and play it on at least two standalone players. Check chapters, subtitles (PGS render quality hasn't been looked at on a TV), 1080i29.97 PsF cadence, and audio sync over a full feature.
+2. **Hardware test.** Burning (`Sources/Lacquer/Burn`) has never met a real burner: there was none when it was written. Try a BD-RE first, then a BD-R, with checking on. Watch for the state names and percentages DiscRecording reports for BD media, whether the disc ejects, and whether the next copy starts. Then burn a BD-R from each output mode and play it on at least two standalone players. Check chapters, subtitles (PGS render quality hasn't been looked at on a TV), 1080i29.97 PsF cadence, and audio sync over a full feature.
 3. **Real HDR footage.** The tonemap chain is verified on synthetic HLG only.
 4. **App icon:** drawn by `packaging/icon/make_icon.py` (writes `packaging/AppIcon.icns`). A designer pass would help, but it's usable.
 
@@ -155,6 +161,5 @@ Release steps: bump `app.env`, build the DMG and source archive, and put ``SHA-2
 
 - Several audio and subtitle tracks (commentary, a second language), and a setup page in the menu to pick them.
 - LPCM 5.1/7.1 audio as a lossless option.
-- Burning a disc from the app.
 - Duplicate a disc in the list.
 - Two-pass progress weighting is per stage, not per CPU time.

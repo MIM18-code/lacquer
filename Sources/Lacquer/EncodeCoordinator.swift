@@ -88,8 +88,12 @@ final class EncodeCoordinator: ObservableObject {
     /// missing-tools alert.
     let discoversTools: Bool
 
+    /// The Burn a Disc window's. It outlives the window, as a burn does.
+    let burner: BurnModel
+
     init(defaults: UserDefaults = .standard, queueFile: URL? = nil, discoversTools: Bool = true,
-         designsFile: URL? = nil) {
+         designsFile: URL? = nil, burner: BurnModel? = nil) {
+        self.burner = burner ?? BurnModel()
         self.defaults = defaults
         self.designs = MenuDesignLibrary(file: designsFile)
         self.queueFile = queueFile

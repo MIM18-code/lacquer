@@ -57,6 +57,13 @@ struct LacquerApp: App {
         // The window can't be dragged smaller than its layout.
         .windowResizability(.contentMinSize)
         .commands { WorkspaceCommands(coordinator: coordinator, typing: typing) }
+
+        Window(BurnWindow.title, id: BurnWindow.id) {
+            BurnWindow(model: coordinator.burner)
+        }
+        .windowResizability(.contentSize)
+        // The File menu has it, next to the films.
+        .commandsRemoved()
     }
 }
 
@@ -96,20 +103,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let coordinator, coordinator.isRunning else { return .terminateNow }
-        let alert = NSAlert()
-        alert.messageText = "Stop encoding and quit?"
-        alert.informativeText = "The current disc stops and its partial output is deleted. The other discs are kept for next time."
-        // Return keeps encoding; quitting takes a deliberate click.
-        alert.addButton(withTitle: "Keep Encoding")
-        let quit = alert.addButton(withTitle: "Quit")
-        quit.hasDestructiveAction = true
-        alert.alertStyle = .warning
-        guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
-        // Let the job stop and clean up before the app goes away; give up
-        // waiting after ten seconds so Quit always works.
-        // Reply when cleanup finishes or after ten seconds, whichever comes
-        // first. A plain deadline rather than a task group: a group waits for
+        guard let coordinator else { return .terminateNow }
+        let burner = coordinator.burner
+        if coordinator.isRunning {
+            guard Self.confirmQuit("Stop encoding and quit?",
+                "The current disc stops and its partial output is deleted. The other discs are kept for next time.",
+                keep: "Keep Encoding") else { return .terminateCancel }
+        }
+        // Asked last: a waiting burn can start while the other question is up.
+        if burner.isWritingDisc {
+            guard Self.confirmQuit("Stop burning and quit?", burner.isChecking
+                ? "The disc is written, but Lacquer hasn't finished checking it."
+                : "The disc being burned can't be finished later. A BD-R stopped partway can't be used again.",
+                keep: "Keep Burning") else { return .terminateCancel }
+        }
+        guard coordinator.isRunning || burner.isBusy else { return .terminateNow }
+        // A drive takes longer to let go of a disc than an encode to stop.
+        let patience: TimeInterval = burner.isWritingDisc ? 45 : 10
+        // Let the work stop and clean up before the app goes away, but give
+        // up waiting in the end so Quit always works. A plain deadline rather than a task group: a group waits for
         // every child, so a stuck cleanup would hold Quit forever.
         let replied = Locked(false)
         func replyOnce() {
@@ -117,14 +129,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.reply(toApplicationShouldTerminate: true)
         }
         Task { @MainActor in
-            await coordinator.stopForQuit()
+            async let burnStopped: Void = burner.stopForQuit()
+            if coordinator.isRunning { await coordinator.stopForQuit() }
+            await burnStopped
             replyOnce()
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + patience) {
             ProcessRunner.terminateAll()
             replyOnce()
         }
         return .terminateLater
+    }
+
+    /// Return keeps going; quitting takes a deliberate click.
+    private static func confirmQuit(_ question: String, _ detail: String, keep: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = question
+        alert.informativeText = detail
+        alert.addButton(withTitle: keep)
+        let quit = alert.addButton(withTitle: "Quit")
+        quit.hasDestructiveAction = true
+        alert.alertStyle = .warning
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -132,12 +158,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // ffmpeg would keep encoding after the app is gone.
         ProcessRunner.terminateAll()
         coordinator?.saveQueueNow()
+        coordinator?.burner.dropImage()
     }
 
     static func showAbout() {
         var options: [NSApplication.AboutPanelOptionKey: Any] = [:]
         let credits = """
-        Turns a finished film master into a Blu-ray disc: a BDMV folder, a UDF 2.50 ISO, or an M2TS for Toast.
+        Turns a finished film master into a Blu-ray disc: a BDMV folder, a UDF 2.50 ISO, or an M2TS for Toast. Burns it to BD-R or BD-RE.
 
         Uses FFmpeg (GPL), x264 (GPL) and tsMuxeR (Apache-2.0). Their licenses and source locations are in THIRD_PARTY_NOTICES.md inside the app.
         """

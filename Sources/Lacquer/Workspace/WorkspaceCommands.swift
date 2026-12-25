@@ -4,6 +4,7 @@ import SwiftUI
 struct WorkspaceCommands: Commands {
     @ObservedObject var coordinator: EncodeCoordinator
     @ObservedObject var typing: TypingUndo
+    @Environment(\.openWindow) private var openWindow
 
     private var selected: EncodeJob? { coordinator.selectedJob }
 
@@ -14,6 +15,8 @@ struct WorkspaceCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("Add Films…") { coordinator.chooseAndAddFiles() }
                 .keyboardShortcut("o")
+            Button("Burn a Disc…") { openWindow(id: BurnWindow.id) }
+                .keyboardShortcut("b", modifiers: [.command, .shift])
             Divider()
             Button("Show Master in Finder") { coordinator.showInFinder(selected?.inputURL) }
                 .keyboardShortcut("r", modifiers: [.command, .shift])

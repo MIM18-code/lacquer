@@ -1,6 +1,6 @@
 # Lacquer
 
-A Mac app that turns a finished film master into a Blu-ray: a BDMV folder, a UDF 2.50 ISO ready for a duplicator, or a single M2TS for Toast. Drop in a ProRes, DNxHR, H.264 or HEVC file, design a menu if you want one, press Start.
+A Mac app that turns a finished film master into a Blu-ray: a BDMV folder, a UDF 2.50 ISO ready for a duplicator, or a single M2TS for Toast. It burns the disc too. Drop in a ProRes, DNxHR, H.264 or HEVC file, design a menu if you want one, press Start.
 
 Apple dropped Blu-ray output from Compressor in 2018. This fills that hole for indie filmmakers sending discs to festivals, buyers and duplicators like Kunaki.
 
@@ -62,11 +62,23 @@ The menu is real Blu-ray HDMV navigation. First Play and Top Menu open it, a sce
 
 | Mode | Result | Use it to |
 |---|---|---|
-| BDMV Folder | `Film_BluRay/BDMV/…` | Burn with Toast or another authoring tool |
-| ISO Disc Image | `Film_BluRay.iso`, UDF 2.50 | Upload to a duplicator or `hdiutil burn` |
+| BDMV Folder | `Film_BluRay/BDMV/…` | Burn from Lacquer or any Blu-ray burning app |
+| ISO Disc Image | `Film_BluRay.iso`, UDF 2.50 | Burn from Lacquer, or upload to a duplicator |
 | M2TS File Only | `Film_BluRay.m2ts` | Hand to Toast or another authoring tool (no menu, chapters or extras) |
 
 tsMuxeR writes the ISO for a disc without a menu, and Lacquer writes it for one with a menu. An earlier version wrapped a BDMV folder with `hdiutil makehybrid`, which silently produced UDF 1.50 images that played on computers but failed on hardware players.
+
+## Burning
+
+**File > Burn a Disc…**, or **Burn…** on a finished disc, writes to BD-R and BD-RE. It takes any `.iso` file or a folder that holds BDMV, so discs made elsewhere burn too.
+
+- **Copies.** Put in the next blank disc and the next copy starts.
+- **Checking.** Each disc is read back and compared with the image. You can turn this off.
+- **Before it writes,** Lacquer refuses an incomplete image, a disc that's too small and a BD-R that's been used. It asks before it erases a BD-RE.
+
+Burning uses macOS's own disc recording, so it needs a burner macOS supports. The image's sectors go to the disc unchanged. Lacquer turns a BDMV folder into a temporary UDF 2.50 image first, which needs as much free space as the disc.
+
+No one has yet tried it with a real burner. Start with a BD-RE.
 
 ## Command line
 
