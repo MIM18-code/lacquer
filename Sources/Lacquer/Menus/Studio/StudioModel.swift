@@ -420,6 +420,15 @@ struct MenuEdits {
         coordinator.setMenu(menu, for: jobID, action: action, merging: key.map { "menu.\($0)" })
     }
 
+    /// A change that uses a file. The queue runs on behind an open panel,
+    /// so the disc may have started by the time one is chosen.
+    func use(_ file: URL, _ action: String, _ body: (inout MenuTemplate) -> Void) {
+        if let job, !job.status.isEditable {
+            return coordinator.show(error: "\(file.lastPathComponent) came too late: \(job.name) has started.", title: "The menu wasn't changed")
+        }
+        change(action, body)
+    }
+
     func binding<V>(_ path: WritableKeyPath<MenuTemplate, V>, _ action: String, merging key: String? = nil) -> Binding<V> {
         Binding { template[keyPath: path] } set: { value in change(action, merging: key) { $0[keyPath: path] = value } }
     }

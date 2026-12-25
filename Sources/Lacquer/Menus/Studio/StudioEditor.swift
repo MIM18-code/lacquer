@@ -92,9 +92,9 @@ struct StudioEditor: View {
             return false
         }
         switch kind {
-        case .image: edits.change("Change Background") { $0.setBackground(.imageFile(path: url.path)) }
-        case .video: edits.change("Change Background") { $0.setBackground(.videoFile(path: url.path, start: 0)) }
-        case .audio: edits.change("Change Music") { $0.music = .file(path: url.path, start: 0) }
+        case .image: edits.use(url, "Change Background") { $0.setBackground(.imageFile(path: url.path)) }
+        case .video: edits.use(url, "Change Background") { $0.setBackground(.videoFile(path: url.path, start: 0)) }
+        case .audio: edits.use(url, "Change Music") { $0.music = .file(path: url.path, start: 0) }
         }
         model.section = .background
         return true
@@ -246,15 +246,15 @@ private struct StudioNotes: View {
         case .film: break
         case .background:
             guard let url = StudioFiles.choose([.image, .movie], message: "Choose a picture or video for the background.") else { return }
-            edits.change("Change Background") {
+            edits.use(url, "Change Background") {
                 $0.setBackground(StudioFiles.kind(of: url) == .video ? .videoFile(path: url.path, start: 0) : .imageFile(path: url.path))
             }
         case .titleArt:
             guard let url = StudioFiles.choose([.png], message: "Choose a PNG of the title.") else { return }
-            edits.change("Change Title Art") { $0.look.titleArt = url.path }
+            edits.use(url, "Change Title Art") { $0.look.titleArt = url.path }
         case .music:
             guard let url = StudioFiles.choose([.audio, .movie], message: "Choose music for the menu.") else { return }
-            edits.change("Change Music") { $0.music = .file(path: url.path, start: 0) }
+            edits.use(url, "Change Music") { $0.music = .file(path: url.path, start: 0) }
         }
     }
 
@@ -326,8 +326,8 @@ private struct StudioCaption: View {
         switch model.pageIndex == 0 ? model.selection : nil {
         case .title: return "Drag, or use the arrow keys. Click again to edit the text."
         case .buttons: return "Drag, or use the arrow keys."
-        case nil where page.kind == .main: return "Drag the title or the buttons to move them. Drop a picture to use it."
-        case nil: return "This page is laid out for you. Pages, on the right, sets what it shows."
+        case nil where page.kind == .main: return "Drag the title or the buttons, or drop in a picture."
+        case nil: return "Laid out for you. Pages, on the right, sets what it shows."
         }
     }
 }

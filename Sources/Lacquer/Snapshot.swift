@@ -69,8 +69,8 @@ enum Snapshot {
         let scenes: [Scene] = [
             scene("empty") { $0.jobs = [] },
             scene("disc") { furnish($0) },
-            scene("chapters", light: true) { furnish($0); $0.tab = .chapters },
-            scene("menu", light: true) { furnish($0); $0.tab = .menu },
+            scene("chapters") { furnish($0); $0.tab = .chapters },
+            scene("menu") { furnish($0); $0.tab = .menu },
             scene("extras") { furnish($0); $0.tab = .extras },
             scene("extras-empty", light: true) { $0.tab = .extras },
             scene("extras-no-menu", light: true) { furnish($0); edit($0) { $0.menu = nil }; $0.tab = .extras },

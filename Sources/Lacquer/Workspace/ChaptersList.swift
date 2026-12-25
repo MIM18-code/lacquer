@@ -74,7 +74,7 @@ private struct ChapterRow: View {
                 .accessibilityHidden(true)
             Button {
                 naming = nil
-                model.go(to: index)
+                model.go(to: model.clicked(index))
             } label: {
                 FilmStill(film: model.film, info: model.info, seconds: model.marks.picture(of: chapter), cornerRadius: 4)
                     .frame(width: 88)
@@ -90,7 +90,12 @@ private struct ChapterRow: View {
                 HStack(spacing: 6) {
                     TimecodeField(time: model.timecode.string(at: chapter.time), label: "Start of \(spoken)") { typed, was in
                         // Undo or an import can put another chapter in this row meanwhile.
-                        if was == model.timecode.string(at: chapter.time) { model.setTime(index, to: typed) }
+                        guard was == model.timecode.string(at: chapter.time) else { return }
+                        model.setTime(index, to: typed)
+                        // It may have been a click on a name that ended the typing, and that row can have moved.
+                        DispatchQueue.main.async {
+                            if let row = naming, model.clicked(row) != row { naming = model.clicked(row) }
+                        }
                     }
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
@@ -117,7 +122,7 @@ private struct ChapterRow: View {
         .contentShape(Rectangle())
         .onTapGesture {
             naming = nil
-            model.go(to: index)
+            model.go(to: model.clicked(index))
         }
         .onHover { isHovering = $0 }
         .contextMenu { if isEditable { menu } }
@@ -154,7 +159,7 @@ private struct ChapterRow: View {
 
     private var actions: some View {
         HStack(spacing: 2) {
-            Button { model.setPicture(model.clicked(index)) } label: {
+            Button { model.setPicture(model.clicked(index), to: model.clickedFrame) } label: {
                 Image(systemName: "camera").frame(width: 24, height: 24).contentShape(Rectangle())
             }
             .help("Use the frame in the player as this chapter's menu picture")
@@ -174,11 +179,11 @@ private struct ChapterRow: View {
 
     @ViewBuilder
     private var menu: some View {
-        Button("Use Current Frame as Picture") { model.setPicture(index) }
-        Button("Use Automatic Picture") { model.setPicture(index, automatic: true) }
+        Button("Use Current Frame as Picture") { model.setPicture(model.clicked(index), to: model.clickedFrame) }
+        Button("Use Automatic Picture") { model.setPicture(model.clicked(index), to: nil) }
             .disabled(chapter.frame == nil)
         Divider()
-        Button("Delete Chapter") { model.delete(index) }
+        Button("Delete Chapter") { model.delete(model.clicked(index)) }
             .disabled(!canDelete)
     }
 }

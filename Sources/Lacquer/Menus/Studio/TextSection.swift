@@ -76,7 +76,7 @@ struct TextSection: View {
                     model.say("Title art has to be a PNG.", isProblem: true)
                     return false
                 }
-                edits.change("Add Title Art") { $0.look.titleArt = url.path }
+                edits.use(url, "Add Title Art") { $0.look.titleArt = url.path }
                 return true
             } isTargeted: { isArtTarget = $0 }
         }
@@ -84,7 +84,7 @@ struct TextSection: View {
 
     private func chooseArt() {
         guard let url = StudioFiles.choose([.png], message: "Choose a PNG of the title with a clear background.") else { return }
-        edits.change(template.look.titleArt == nil ? "Add Title Art" : "Change Title Art") { $0.look.titleArt = url.path }
+        edits.use(url, template.look.titleArt == nil ? "Add Title Art" : "Change Title Art") { $0.look.titleArt = url.path }
     }
 
     private func standardFamily(_ path: KeyPath<MenuStyle, MenuFont>) -> String {

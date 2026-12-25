@@ -37,7 +37,7 @@ struct ContentView: View {
         } else {
             NavigationSplitView {
                 DiscList()
-                    .navigationSplitViewColumnWidth(min: 250, ideal: 280, max: 360)
+                    .navigationSplitViewColumnWidth(min: 250, ideal: 280, max: 320)
             } detail: {
                 // Takes the size it's given and hides the content's own
                 // wishes. A split view asked to be taller than the window

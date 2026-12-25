@@ -6,6 +6,11 @@ Apple dropped Blu-ray output from Compressor in 2018. This fills that hole for i
 
 Free and open source under GPL-3.0. Apple Silicon Macs with macOS 13 or later.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/menu-dark.png">
+  <img src="docs/screenshots/menu-light.png" alt="The Menu tab: a menu preview with Play, Scenes, Extras and subtitle buttons, six styles beside it and the pages below" width="800">
+</picture>
+
 This page describes the code on `main`. The tabbed window, menu studio, chapter editor and extras are newer than the 0.3.0 beta download and will be in the next release.
 
 ## What it does
@@ -26,10 +31,20 @@ This page describes the code on `main`. The tabbed window, menu studio, chapter 
 
 Discs are listed on the left. The one you pick fills the rest of the window, in four tabs.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/disc-dark.png">
+  <img src="docs/screenshots/disc-light.png" alt="The Disc tab: a bar showing what fills the disc, and the settings for this disc and for every disc" width="800">
+</picture>
+
 - **Disc** shows how full the disc will be and what takes the room (film, extras, menu), and holds the settings for this disc and for every disc in the list. A warning comes with a button that fixes it when there is one.
 - **Chapters** plays the film. Press M to mark a chapter, type its name, drag its mark on the timeline, and choose the frame its menu picture uses. Chapters already in the file are read. Lists can be pasted or imported: plain timecodes, CSV, Resolve's Timeline Markers EDL, Premiere's marker export.
 - **Menu** is the menu studio, below.
 - **Extras** takes the other videos, with a name, picture and audio track for each.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/chapters-dark.png">
+  <img src="docs/screenshots/chapters-light.png" alt="The Chapters tab: the film, a list of named chapters and a timeline" width="800">
+</picture>
 
 ## Disc menus
 
@@ -50,10 +65,10 @@ The menu is real Blu-ray HDMV navigation. First Play and Top Menu open it, a sce
 | Mode | Result | Use it to |
 |---|---|---|
 | BDMV Folder | `Film_BluRay/BDMV/…` | Burn with Toast or another authoring tool |
-| ISO Disc Image | `Film_BluRay.iso`, UDF 2.50, written by tsMuxeR | Upload to a duplicator or `hdiutil burn` |
+| ISO Disc Image | `Film_BluRay.iso`, UDF 2.50 | Upload to a duplicator or `hdiutil burn` |
 | M2TS File Only | `Film_BluRay.m2ts` | Hand to Toast or another authoring tool (no menu, chapters or extras) |
 
-The ISO is written by tsMuxeR directly. An earlier version wrapped a BDMV folder with `hdiutil makehybrid`, which silently produced UDF 1.50 images that played on computers but failed on hardware players.
+tsMuxeR writes the ISO for a disc without a menu, and Lacquer writes it for one with a menu. An earlier version wrapped a BDMV folder with `hdiutil makehybrid`, which silently produced UDF 1.50 images that played on computers but failed on hardware players.
 
 ## Command line
 

@@ -5,7 +5,7 @@ import SwiftUI
 enum MenuStudioSnapshots {
     /// The space under the tabs in the app's default window, and in its smallest.
     nonisolated private static let usual = NSSize(width: 1000, height: 728)
-    nonisolated private static let smallest = NSSize(width: 740, height: 588)
+    nonisolated private static let smallest = NSSize(width: 679, height: 588)
     nonisolated private static var lightOnly: [(String, NSAppearance.Name)] { [("light", .aqua)] }
     nonisolated private static var darkOnly: [(String, NSAppearance.Name)] { [("dark", .darkAqua)] }
 

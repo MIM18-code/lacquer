@@ -179,7 +179,7 @@ hdr_m2ts() {
         -c:v prores_ks -profile:v 2 "$FX/hlg.mov"
     run --mode m2ts --input "$FX/hlg.mov" || return 0
     local s="$OUT/hlg_BluRay.m2ts"
-    check "tonemap noted" "$(yes_if has_text 'tonemapped to SDR')" "yes"
+    check "tonemap noted" "$(yes_if has_text 'Lacquer converts it to SDR')" "yes"
     check "transfer" "$(probe "$s" v:0 color_transfer)" "bt709"
     check "silent audio track" "$(probe "$s" a:0 codec_name)" "ac3"
 }
@@ -280,9 +280,10 @@ style_typographic() { styled_menus typographic; }
 many_chapters() {
     echo "== menus: 100 chapters (14 menu pages) as a UDF 2.50 ISO"
     # More files and folders than tsMuxeR's fixed metadata reservation holds.
-    film "$FX/many.mp4" 11
+    # Half a second apart, the closest chapters can be.
+    film "$FX/many.mp4" 51 640x360
     local many d
-    many="$(awk 'BEGIN { for (i = 0; i < 100; i++) printf "%s%d.%d", (i ? "," : ""), i / 10, i % 10 }')"
+    many="$(awk 'BEGIN { for (i = 0; i < 100; i++) printf "%s%d.%d", (i ? "," : ""), i / 2, i % 2 * 5 }')"
     run --mode iso --input "$FX/many.mp4" --chapters "$many" --menu-demo --menu-loop 2 || return 0
     d="$(mount_iso "$(output)")"
     check "100-chapter menu clips" "$(clips "$d" | wc -w | tr -d ' ')" "15"
@@ -336,6 +337,25 @@ extras_designed() {
     menu_check "extras titleCard" "$(output)"
 }
 
+extras_hdr_surround() {
+    echo "== extras: an HLG one without sound and a 5.1 one"
+    film "$FX/feature.mp4" 6
+    "$FF" "${q[@]}" -f lavfi -i testsrc2=s=1920x1080:r=25:d=3 \
+        -vf "format=yuv422p10le,setparams=color_trc=arib-std-b67:color_primaries=bt2020:colorspace=bt2020nc" \
+        -c:v prores_ks -profile:v 2 "$FX/hlg.mov"
+    # A different pitch in each channel, so a swapped or lost one shows.
+    "$FF" "${q[@]}" -f lavfi -i testsrc2=s=1280x720:r=24000/1001:d=4 \
+        -f lavfi -i "aevalsrc=0.2*sin(2*PI*300*t)|0.2*sin(2*PI*500*t)|0.2*sin(2*PI*700*t)|0.2*sin(2*PI*60*t)|0.2*sin(2*PI*900*t)|0.2*sin(2*PI*1100*t):c=5.1:s=48000:d=4" \
+        -c:v libx264 -preset ultrafast -c:a pcm_s16le "$FX/surround.mov"
+    run --mode bdmv --menu fullFrame --input "$FX/feature.mp4" --extra "$FX/hlg.mov=HDR" --extra "$FX/surround.mov=Surround" || return 0
+    local s; s="$(output)/BDMV/STREAM"
+    check "the film" "$(probe "$s/00000.m2ts" v:0 color_transfer), $(probe "$s/00000.m2ts" a:0 channels) channels" "bt709, 2 channels"
+    check "the HLG extra" "$(probe "$s/00001.m2ts" v:0 color_transfer) $(probe "$s/00001.m2ts" v:0 pix_fmt) $(probe "$s/00001.m2ts" v:0 r_frame_rate), $(probe "$s/00001.m2ts" a:0 channels) channels" "bt709 yuv420p 25/1, 2 channels"
+    check "the 5.1 extra" "$(probe "$s/00002.m2ts" v:0 r_frame_rate), $(probe "$s/00002.m2ts" a:0 codec_name) $(probe "$s/00002.m2ts" a:0 channel_layout)" "24000/1001, ac3 5.1(side)"
+    check "its channels in order" "$(zero_crossings "$s/00002.m2ts" | awk '{print ($1>270 && $1<330 && $2>470 && $2<530 && $3>670 && $3<730 && $4>50 && $4<70 && $5>870 && $5<930 && $6>1070 && $6<1130) ? "yes" : "no (" $0 ")"}')" "yes"
+    menu_check "HDR and 5.1 extras" "$(output)"
+}
+
 moving_menu() {
     echo "== menus: moving background with music, through --menu-template"
     film "$FX/feature.mp4" 9
@@ -375,7 +395,7 @@ refusals() {
 
 # ---- Run them side by side, longest first, and print each in one piece.
 
-ALL="style_fullFrame style_titleCard style_typographic many_chapters extras_iso extras_folder extras_designed
+ALL="style_fullFrame style_titleCard style_typographic many_chapters extras_iso extras_folder extras_designed extras_hdr_surround
      demo_menu moving_menu odd_sources mono_iso interlaced_folder sync quoted_name_iso hdr_m2ts refusals"
 CASES="${*:-$ALL}"
 # Rebuild when missing or older than its source, so a stale binary can't test old logic.

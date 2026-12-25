@@ -52,21 +52,32 @@ final class OffscreenWindow: NSWindow {
         spin()
     }
 
-    /// A click, in points from the top left of the content. Controls wait
-    /// inside mouseDown for the button to come up, so that is queued first.
-    func click(_ x: Double, _ y: Double) {
-        func event(_ type: NSEvent.EventType) -> NSEvent {
-            NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: contentView!.bounds.height - y), modifierFlags: [],
-                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: windowNumber, context: nil,
-                               eventNumber: 0, clickCount: 1, pressure: 1)!
+    /// A click, in points from the top left of the content. `held` is how
+    /// long the button stays down.
+    func click(_ x: Double, _ y: Double, held: Double = 0) {
+        // Controls wait inside mouseDown for the button to come up, so that
+        // has to be on its way first.
+        var isUp = false
+        let release = Timer(timeInterval: held, repeats: false) { [self] _ in
+            MainActor.assumeIsolated {
+                NSApp.postEvent(mouse(.leftMouseUp, x, y), atStart: false)
+                isUp = true
+            }
         }
-        NSApp.postEvent(event(.leftMouseUp), atStart: false)
-        NSApp.sendEvent(event(.leftMouseDown))
+        if held > 0 { RunLoop.main.add(release, forMode: .common) } else { release.fire() }
+        NSApp.sendEvent(mouse(.leftMouseDown, x, y))
+        while !isUp { spin(0.05) }
         // Wait for the mouse-up: one left behind would end the next click early.
         while let event = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.05), inMode: .default, dequeue: true) {
             NSApp.sendEvent(event)
         }
         spin()
+    }
+
+    private func mouse(_ type: NSEvent.EventType, _ x: Double, _ y: Double) -> NSEvent {
+        NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: contentView!.bounds.height - y), modifierFlags: [],
+                           timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: windowNumber, context: nil,
+                           eventNumber: 0, clickCount: 1, pressure: 1)!
     }
 
     func click(_ rect: CGRect) { click(rect.midX, rect.midY) }

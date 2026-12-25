@@ -355,7 +355,10 @@ final class EncodeCoordinator: ObservableObject {
                     // Its drive is back: it takes up where it left off.
                     if let i = job.offlineExtras.firstIndex(where: { $0.url.standardizedFileURL == extra.url.standardizedFileURL }) {
                         let back = job.offlineExtras.remove(at: i)
-                        job.extras.insert(back.saved.restored(with: extra.mediaInfo), at: back.place(in: job.extras))
+                        let returned = back.saved.restored(with: extra.mediaInfo)
+                        job.extras.insert(returned, at: back.place(in: job.extras))
+                        // The ones still away that came after it still do.
+                        for later in job.offlineExtras.indices[i...] { job.offlineExtras[later].after.append(returned.id) }
                     } else {
                         job.extras.append(extra)
                     }

@@ -32,8 +32,15 @@ final class ChaptersModel: ObservableObject {
 
     private var clockWatch: AnyCancellable?
     private var noticeTimer: Task<Void, Never>?
-    /// The old place of each chapter, when typing a time last moved one.
-    private var reordered: (order: [Int], at: Date)?
+    /// How things were when the mouse button went down. That press can end
+    /// typing a time, and then the rows have a new order and the player has
+    /// moved before the button under it acts.
+    private struct Press {
+        var frame: Double
+        /// The old place of each chapter, once the typed time has counted.
+        var order: [Int]?
+    }
+    private var press: Press?
 
     init(job: EncodeJob, coordinator: EncodeCoordinator) {
         jobID = job.id
@@ -71,6 +78,8 @@ final class ChaptersModel: ObservableObject {
 
     // MARK: - Messages
 
+    static let hasStarted = "This disc has started, so its chapters can't change."
+
     func say(_ text: String, isProblem: Bool = false) {
         notice = Notice(text: text, isProblem: isProblem)
         if let window = NSApp?.mainWindow {
@@ -90,6 +99,7 @@ final class ChaptersModel: ObservableObject {
         guard isEditable else { return }
         let wasFollowing = isFollowing
         guard list != saved else { return }
+        press = nil
         coordinator.setChapters(list, for: jobID, action: action, merging: key)
         updateCurrent()
         if wasFollowing { say("This disc now has its own chapters. The Every Disc setting no longer changes them.") }
@@ -114,11 +124,16 @@ final class ChaptersModel: ObservableObject {
         }
     }
 
-    /// The chapter a click on a row's button is meant for. The click that
-    /// ends typing a time can put the rows in a new order under the pointer.
-    func clicked(_ row: Int) -> Int {
-        guard let reordered, reordered.at.timeIntervalSinceNow > -0.5 else { return row }
-        return reordered.order.firstIndex(of: row) ?? row
+    func mouseWentDown() { press = Press(frame: player.now) }
+    func keyWentDown() { press = nil }
+
+    /// The chapter a click on a row is meant for.
+    func clicked(_ row: Int) -> Int { press?.order?.firstIndex(of: row) ?? row }
+
+    /// The frame a click on a camera is meant for.
+    var clickedFrame: Double {
+        guard let press, press.order != nil else { return player.now }
+        return press.frame
     }
 
     func delete(_ index: Int) {
@@ -145,18 +160,19 @@ final class ChaptersModel: ObservableObject {
             guard result.list != saved else { return }
             var order = Array(saved.indices)
             order.insert(order.remove(at: index), at: result.index)
-            reordered = (order, Date())
+            let shown = press?.frame
             commit(result.list, "Change Chapter Time")
+            press = shown.map { Press(frame: $0, order: order) }
             player.seek(to: result.list[result.index].time)
         }
     }
 
-    /// Uses the frame in the player as the chapter's picture on the menu;
-    /// `automatic` goes back to a second into the chapter.
-    func setPicture(_ index: Int, automatic: Bool = false) {
+    /// The chapter's picture on the menu; nil goes back to a second into
+    /// the chapter.
+    func setPicture(_ index: Int, to frame: Double?) {
         guard saved.indices.contains(index) else { return }
         var list = saved
-        list[index].frame = automatic ? nil : player.now
+        list[index].frame = frame
         commit(list, "Choose Chapter Picture")
     }
 
@@ -223,6 +239,8 @@ final class ChaptersModel: ObservableObject {
     }
 
     func bringIn(_ chapters: [DiscChapter], replacing: Bool) {
+        // The queue runs on behind the sheet.
+        guard isEditable else { return say(Self.hasStarted, isProblem: true) }
         commit(DiscChapter.normalized((replacing ? [] : saved) + chapters, duration: info.pictureDuration), "Import Chapters")
         player.seek(to: 0)
     }

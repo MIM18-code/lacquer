@@ -72,7 +72,6 @@ Branch `feature/menu-studio`. A new window, a menu studio, a chapter editor and 
 
 - No hardware player has played these menus. libbluray opens every page, button and extra (`Scripts/e2e_test.sh`), which is the best check available on a Mac.
 - macOS 13. The code compiles against it with no newer calls, but it has only run on macOS 26.
-- HDR and 5.1 extras in a real encode.
 - Dropping files onto the window, and VoiceOver.
 
 **Known limits**

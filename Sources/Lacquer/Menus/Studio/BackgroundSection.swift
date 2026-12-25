@@ -149,11 +149,13 @@ struct BackgroundSection: View {
     }
 
     private func chooseImage() {
-        if let url = StudioFiles.choose([.image], message: "Choose a picture for the background.") { set(.imageFile(path: url.path)) }
+        guard let url = StudioFiles.choose([.image], message: "Choose a picture for the background.") else { return }
+        edits.use(url, "Change Background") { $0.setBackground(.imageFile(path: url.path)) }
     }
 
     private func chooseVideo() {
-        if let url = StudioFiles.choose([.movie], message: "Choose a video for the background.") { set(.videoFile(path: url.path, start: 0)) }
+        guard let url = StudioFiles.choose([.movie], message: "Choose a video for the background.") else { return }
+        edits.use(url, "Change Background") { $0.setBackground(.videoFile(path: url.path, start: 0)) }
     }
 
     private func isMissing(_ use: MenuFile.Use) -> Bool { model.missing.contains { $0.use == use } }
@@ -189,7 +191,7 @@ struct BackgroundSection: View {
         }
         .dropDestination(for: URL.self) { urls, _ in
             guard let url = urls.first(where: { [.audio, .video].contains(StudioFiles.kind(of: $0)) }) else { return false }
-            edits.change("Change Music") { $0.music = .file(path: url.path, start: 0) }
+            edits.use(url, "Change Music") { $0.music = .file(path: url.path, start: 0) }
             return true
         }
     }
@@ -225,7 +227,7 @@ struct BackgroundSection: View {
 
     private func chooseMusic() {
         guard let url = StudioFiles.choose([.audio, .movie], message: "Choose music for the menu. A video's sound works too.") else { return }
-        edits.change("Change Music") { $0.music = .file(path: url.path, start: 0) }
+        edits.use(url, "Change Music") { $0.music = .file(path: url.path, start: 0) }
     }
 
     // MARK: Lengths

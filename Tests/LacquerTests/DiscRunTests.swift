@@ -235,6 +235,28 @@ final class DiscRunTests: XCTestCase {
         XCTAssertFalse(second.plan(for: second.jobs[0]).warnings.contains { $0.short.contains("not connected") })
     }
 
+    /// Neighbours have nothing between them to be placed by but each other.
+    func testExtrasFromOneDriveComeBackInTheirOrder() async throws {
+        let c = try coordinator()
+        c.tools = try tools(ffprobe: json(60))
+        var job = film()
+        let first = DiscExtra(url: dir.appendingPathComponent("First.mov"), mediaInfo: job.mediaInfo)
+        let last = DiscExtra(url: dir.appendingPathComponent("Last.mov"), mediaInfo: job.mediaInfo)
+        let names = ["A", "B", "C"]
+        let urls = names.map { dir.appendingPathComponent("\($0).mov") }
+        let whole = ["First", "A", "B", "C", "Last"]
+        for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+            job.extras = [first, last]
+            job.offlineExtras = urls.map { OfflineExtra(saved: SavedExtra(DiscExtra(url: $0, mediaInfo: job.mediaInfo)), after: [first.id]) }
+            c.jobs = [job]
+            for i in order {
+                await c.addExtras([urls[i]], to: job.id)
+                XCTAssertEqual(SavedJob(c.jobs[0])?.extras?.map { URL(fileURLWithPath: $0.path).deletingPathExtension().lastPathComponent }, whole, "\(order)")
+            }
+            XCTAssertEqual(c.jobs[0].extras.map { $0.url.deletingPathExtension().lastPathComponent }, whole, "\(order)")
+        }
+    }
+
     /// Dropped without a word, they'd be missed on the finished disc.
     func testSubtitlesOnAnUnpluggedDriveStayWithTheDisc() async throws {
         let queue = dir.appendingPathComponent("queue.json")
@@ -303,6 +325,16 @@ final class DiscRunTests: XCTestCase {
         c.addSubtitles(srt, to: job.id)
         XCTAssertEqual(c.errorTitle, "Those subtitles weren't added")
         XCTAssertNil(c.jobs[0].subtitleURL)
+
+        c.jobs[0].menu = MenuTemplate()
+        let edits = MenuEdits(coordinator: c, jobID: job.id)
+        edits.use(URL(fileURLWithPath: "/Films/Harbor theme.wav"), "Change Music") { $0.music = .file(path: "/Films/Harbor theme.wav", start: 0) }
+        XCTAssertEqual(c.errorTitle, "The menu wasn't changed")
+        XCTAssertEqual(c.errorMessage, "Harbor theme.wav came too late: Night Ferry has started.")
+        XCTAssertEqual(edits.template, MenuTemplate())
+        c.jobs[0].status = .pending
+        edits.use(URL(fileURLWithPath: "/Films/Harbor theme.wav"), "Change Music") { $0.music = .file(path: "/Films/Harbor theme.wav", start: 0) }
+        XCTAssertEqual(edits.template.music, .file(path: "/Films/Harbor theme.wav", start: 0))
     }
 
     /// Trying the switch on a disc that also misses an extra.
@@ -317,6 +349,13 @@ final class DiscRunTests: XCTestCase {
         let plan = EncodePlan.make(EncodeRequest(job: job, settings: settings), capabilities: .none)
         let warning = try XCTUnwrap(plan.warnings.first { $0.short == "Extras left off" })
         XCTAssertTrue(PlanFix.fixes(for: warning, job: job, settings: settings, capabilities: .none).contains(.useBDMVFolder))
+        // It doesn't bring the extra back, so it isn't offered for that.
+        for mode in [OutputMode.bdmvFolder, .iso] {
+            settings.outputMode = mode
+            let missing = try XCTUnwrap(EncodePlan.make(EncodeRequest(job: job, settings: settings), capabilities: .none)
+                .warnings.first { $0.short.contains("not connected") })
+            XCTAssertEqual(PlanFix.fixes(for: missing, job: job, settings: settings, capabilities: .none), [.dropOfflineExtras], "\(mode)")
+        }
     }
 
     // MARK: Chapters after a start

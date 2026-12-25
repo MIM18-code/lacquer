@@ -84,7 +84,9 @@ struct ExtrasEditor: View {
     private func summary(_ job: EncodeJob) -> some View {
         let cost = ExtrasCost(job: job, settings: coordinator.settings, capabilities: coordinator.capabilities)
         // The settings may have changed since this disc started.
-        let text = job.status.isEditable ? cost.text : job.startedWithExtras ? "On the disc, opened from its menu." : "Left off this disc."
+        let text = job.status.isEditable ? cost.text
+            : !job.startedWithExtras ? "Left off this disc."
+            : job.menu?.includeExtras == false ? "On the disc, but its menu has no button for them." : "On the disc, opened from its menu."
         return HStack(alignment: .center, spacing: 16) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(job.extras.count == 1 ? "1 extra" : "\(job.extras.count) extras"), \(formatDuration(cost.duration))")

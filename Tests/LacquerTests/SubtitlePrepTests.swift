@@ -96,6 +96,12 @@ final class SubtitlePrepTests: XCTestCase {
         }
     }
 
+    /// The second cue was put in by hand, without a number.
+    func testALineThatIsOnlyANumberStays() {
+        let srt = "1\n00:00:01,000 --> 00:00:02,000\nHow many?\n7\n\n00:00:03,000 --> 00:00:04,000\nSeven.\n"
+        XCTAssertEqual(SubtitlePrep.cues(in: srt).map(\.text), [["How many?", "7"], ["Seven."]])
+    }
+
     func testCuesComeOutInTheOrderTheyShow() {
         let srt = "1\n00:00:05,000 --> 00:00:06,000\nSecond\n\n2\n00:00:01,000 --> 00:00:02,000\nFirst\n"
         XCTAssertEqual(SubtitlePrep.cues(in: srt).map(\.text), [["First"], ["Second"]])
@@ -103,12 +109,23 @@ final class SubtitlePrepTests: XCTestCase {
 
     func testMistypedTimes() throws {
         func file(_ timing: String) -> String { "1\n00:00:01,000 --> 00:00:02,000\nOne --> two\n\n2\n\(timing)\nTwo\n" }
-        for timing in ["00:00:03:500 --> 00:00:04,000", "00:00:03, 500 --> 00:00:04 ,000", "00:03.500 --> 00:04"] {
+        for timing in ["00:00:03:500 --> 00:00:04,000", "00:00:03, 500 --> 00:00:04 ,000", "00:03.500 --> 00:04", "00:03:500 --> 00:04:000",
+                       "00:00:03,500 -> 00:00:04,000", "00:00:03,500 —> 00:00:04,000", "00:00:03,500 -- > 00:00:04,000",
+                       "00:00:03,500 --&gt; 00:00:04,000", "00:00:03.500000 --> 00:00:04.000000", "00:00:03,500 --> 00:00:04,000  X1:10 X2:20"] {
             XCTAssertNil(SubtitlePrep.badTiming(in: file(timing)), timing)
             XCTAssertEqual(SubtitlePrep.cues(in: file(timing)).last, Cue(start: 3500, end: 4000, text: ["Two"]), timing)
         }
-        for timing in ["00:00:03:12 --> 00:00:04:00", "00:00:O3,500 --> 00:00:04,000", "--> 00:00:04,000"] {
+        for timing in ["00:00:03:12 --> 00:00:04:00", "00:00:O3,500 --> 00:00:04,000", "--> 00:00:04,000",
+                       "00:00:03,500 --> 00:00:O4,000", "00:01:03,500 --> 00:01.04,000", "00:01:03,500 --> 00:01;04,000",
+                       "00:01:03,500 --> 00:0104,000", "00:01:03,500 --> 00:01: 04,500", "00:00:03,500 --> 00:00:04:12",
+                       "00:00:03,500 - 00:00:04,000", "00:00:03,500  00:00:04,000", "9999999999999999999:00:03,500 --> 00:00:04,000"] {
             XCTAssertEqual(SubtitlePrep.badTiming(in: file(timing))?.line, 6, timing)
+        }
+        // Not times of a cue.
+        for words in ["5:30 -> 6:30", "10:30:00 - 11:45:00", "At 5:30.", "3 --> 4", "00:00:03.5 is the record"] {
+            let srt = "1\n00:00:01,000 --> 00:00:02,000\n\(words)\n"
+            XCTAssertNil(SubtitlePrep.badTiming(in: srt), words)
+            XCTAssertEqual(SubtitlePrep.cues(in: srt).map(\.text), [[words]], words)
         }
         let srt = FileManager.default.temporaryDirectory.appendingPathComponent("lacquer-\(UUID().uuidString).srt")
         defer { try? FileManager.default.removeItem(at: srt) }

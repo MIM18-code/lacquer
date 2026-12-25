@@ -57,8 +57,9 @@ struct ChaptersWorkspace: View {
                     // Makes the list shorter; laid over it, the message can
                     // hide the very chapter it's about.
                     .safeAreaInset(edge: .bottom, spacing: 0) { notice }
-                    // Last, or the message makes the column wider.
-                    .frame(width: min(440, max(324, geo.size.width * 0.38)))
+                    // Last, or the message makes the column wider. In the
+                    // smallest window the play controls need the room more.
+                    .frame(width: min(440, max(min(324, geo.size.width - 388), geo.size.width * 0.38)))
                 }
                 Divider()
                 ChaptersTimeline(model: model, list: list, isEditable: isEditable)
@@ -68,7 +69,8 @@ struct ChaptersWorkspace: View {
             }
         }
         .background(Color(nsColor: .textBackgroundColor))
-        .background(ChapterKeyListener(listWasClicked: $listWasClicked, onKey: press, onClose: model.player.close))
+        .background(ChapterKeyListener(listWasClicked: $listWasClicked, onKey: press, onKeyDown: model.keyWentDown,
+                                       onMouseDown: model.mouseWentDown, onClose: model.player.close))
         .overlay {
             if isDropTargeted { DropHint(text: "Import a chapter list, or add films as new discs") }
         }
@@ -246,7 +248,7 @@ struct ChaptersWorkspace: View {
     }
 
     private func openFile(_ url: URL) {
-        guard model.isEditable else { return model.say("This disc has started, so its chapters can't change.", isProblem: true) }
+        guard model.isEditable else { return model.say(ChaptersModel.hasStarted, isProblem: true) }
         Task {
             switch await ChapterFile.text(of: url) {
             case .success(let text): importing = ImportText(text: text)

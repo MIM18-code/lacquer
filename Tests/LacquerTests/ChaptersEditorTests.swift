@@ -154,14 +154,67 @@ final class ChaptersEditorTests: XCTestCase {
     func testAClickAfterATypedTimeIsForTheRowItWasOn() throws {
         let (_, model) = try coordinator(duration: 1200)
         XCTAssertEqual(model.list.map(\.time), [0, 300, 600, 900])
+        model.player.seek(to: 500)
+        model.mouseWentDown()
         XCTAssertEqual(model.clicked(2), 2)
         model.setTime(1, to: "12:00")
         XCTAssertEqual(model.list.map(\.time), [0, 600, 720, 900])
+        // However long the button is held.
+        RunLoop.main.run(until: Date().addingTimeInterval(0.7))
         XCTAssertEqual((0..<4).map(model.clicked), [0, 2, 1, 3])
+        XCTAssertEqual(model.clickedFrame, 500)
         model.delete(model.clicked(2))
         XCTAssertEqual(model.list.map(\.time), [0, 720, 900])
-        RunLoop.main.run(until: Date().addingTimeInterval(0.6))
         XCTAssertEqual(model.clicked(2), 2)
+
+        // Return ends the typing too, and nothing was clicked.
+        model.keyWentDown()
+        model.setTime(1, to: "16:00")
+        XCTAssertEqual(model.list.map(\.time), [0, 900, 960])
+        XCTAssertEqual(model.clicked(1), 1)
+        XCTAssertEqual(model.clickedFrame, 960)
+    }
+
+    /// The same in a window: a time is typed in the second row, then
+    /// something else is clicked.
+    func testWhatIsClickedToEndTypingATime() throws {
+        showsStills()
+        let (c, model) = try coordinator(duration: 1200)
+        let window = window(c, model)
+        defer { window.close() }
+        func row(_ time: String) throws -> CGRect {
+            try XCTUnwrap(window.all(NSTextField.self).first { $0.view.stringValue == time }?.frame)
+        }
+        func typeATime() throws {
+            while c.canUndo { c.undo() }
+            model.player.seek(to: 650)
+            window.spin()
+            XCTAssertEqual(model.list.map(\.time), [0, 300, 600, 900])
+            window.click(try row("00:05:00:00"))
+            window.waitUntil { window.firstResponder is NSText }
+            (window.firstResponder as? NSText)?.selectAll(nil)
+            try window.type("12:00")
+        }
+        let third = try row("00:10:00:00")
+
+        try typeATime()
+        window.click(third.minX - 60, third.midY, held: 0.8)
+        XCTAssertEqual(model.list.map(\.time), [0, 600, 720, 900])
+        XCTAssertEqual(model.player.clock.time, 600, "The picture of the chapter at 10:00")
+
+        // The camera of the chapter the playhead is in.
+        try typeATime()
+        window.click(try XCTUnwrap(window.contentView).bounds.width - 52, third.midY - 10, held: 0.8)
+        XCTAssertEqual(model.list.map(\.time), [0, 600, 720, 900])
+        XCTAssertEqual(model.list.map(\.frame), [nil, 650, nil, nil])
+
+        // A name.
+        try typeATime()
+        window.click(try XCTUnwrap(window.all(NSTextField.self).last { $0.frame.maxY < third.midY && $0.frame.minX < third.midX }?.frame))
+        window.waitUntil { model.list[1].time == 600 }
+        window.spin(0.5)
+        try window.type("Storm")
+        XCTAssertEqual(model.list.map(\.name), ["", "Storm", "", ""])
     }
 
     func testTypingANameUndoesAsOneStep() throws {
@@ -187,7 +240,7 @@ final class ChaptersEditorTests: XCTestCase {
         let (c, model) = try coordinator()
         model.player.seek(to: 350)
         XCTAssertEqual(model.current, 1)
-        model.setPicture(1)
+        model.setPicture(1, to: model.clickedFrame)
         XCTAssertEqual(c.jobs[0].chapters?[1].frame, 350)
         model.add()
         XCTAssertEqual(model.list.map(\.time), [0, 300, 350])
@@ -213,6 +266,10 @@ final class ChaptersEditorTests: XCTestCase {
         model.nudge(1); model.fillEvenly(); model.removeAll(); model.followQueue(); model.setTime(1, to: "1:00")
         XCTAssertNil(c.jobs[0].chapters)
         XCTAssertTrue(c.undoStack.isEmpty)
+        // It started behind the import sheet.
+        model.bringIn(chapters(200), replacing: true)
+        XCTAssertNil(c.jobs[0].chapters)
+        XCTAssertEqual(model.notice, .init(text: ChaptersModel.hasStarted, isProblem: true))
     }
 
     func testImportingReplacesOrAdds() throws {

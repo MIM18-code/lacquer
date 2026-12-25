@@ -75,10 +75,15 @@ struct ChapterKeyListener: NSViewRepresentable {
     /// then are Delete, Return, Space and the up and down arrows the list's.
     @Binding var listWasClicked: Bool
     var onKey: (ChapterKey) -> Void
+    /// Any key or press in the window, before anything acts on it.
+    var onKeyDown: () -> Void
+    var onMouseDown: () -> Void
     var onClose: () -> Void
 
     final class Listener: NSView {
         var onKey: (ChapterKey) -> Void = { _ in }
+        var onKeyDown: () -> Void = {}
+        var onMouseDown: () -> Void = {}
         var onClose: () -> Void = {}
         var listWasClicked: Binding<Bool> = .constant(false)
         private var monitors: [Any] = []
@@ -126,6 +131,7 @@ struct ChapterKeyListener: NSViewRepresentable {
         /// when clicked. It would stay with the disc list, or with a field.
         private func clicked(_ event: NSEvent) {
             guard let window, event.window === window, window.attachedSheet == nil else { return }
+            onMouseDown()
             let target = window.contentView?.superview?.hitTest(event.locationInWindow)
             if bounds.contains(convert(event.locationInWindow, from: nil)) {
                 listWasClicked.wrappedValue = false
@@ -137,8 +143,9 @@ struct ChapterKeyListener: NSViewRepresentable {
 
         /// Whether the event was one of the tab's keys, and used.
         func take(_ event: NSEvent) -> Bool {
-            guard let window, event.window === window, window.attachedSheet == nil,
-                  let key = ChapterKey(keyCode: event.keyCode, characters: event.charactersIgnoringModifiers ?? "",
+            guard let window, event.window === window, window.attachedSheet == nil else { return false }
+            onKeyDown()
+            guard let key = ChapterKey(keyCode: event.keyCode, characters: event.charactersIgnoringModifiers ?? "",
                                        modifiers: event.modifierFlags) else { return false }
             let focused = window.firstResponder
             if focused is NSText { return false }
@@ -154,6 +161,8 @@ struct ChapterKeyListener: NSViewRepresentable {
     func updateNSView(_ view: Listener, context: Context) {
         view.listWasClicked = $listWasClicked
         view.onKey = onKey
+        view.onKeyDown = onKeyDown
+        view.onMouseDown = onMouseDown
         view.onClose = onClose
     }
     static func dismantleNSView(_ view: Listener, coordinator: ()) { view.stop() }

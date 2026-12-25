@@ -27,12 +27,15 @@ enum SubtitlePrep {
 
     private static let timing: NSRegularExpression = {
         // A colon before the milliseconds is a slip. With two digits after it, it's a frame count.
-        let time = #"(?:(\d+):)?(\d{1,2}):(\d{1,2})(?:\s*(?:[.,]\s*|:\s*(?=\d{3}))(\d{1,3}))?"#
-        return try! NSRegularExpression(pattern: #"^\s*"# + time + #"\s*-->\s*"# + time)
+        let time = #"(?:(\d{1,3}):)?(\d{1,2}):(\d{1,2})(?:\s*(?:[.,]\s*|:\s*(?=\d{3}(?!\d)))(\d+))?"#
+        // So is an arrow of another length, or one that was made web text.
+        let arrow = #"\s*[-–—]+\s*(?:>|&gt;)\s*"#
+        // Without its end, a mistyped second time would be read as a shorter one.
+        return try! NSRegularExpression(pattern: #"^\s*"# + time + arrow + time + #"(?=\s|$)"#)
     }()
 
     private static func times(in line: String) -> (start: Int, end: Int)? {
-        guard line.contains("-->"),
+        guard line.contains(":"),
               let m = timing.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) else { return nil }
         func field(_ i: Int) -> String? { Range(m.range(at: i), in: line).map { String(line[$0]) } }
         func time(_ i: Int) -> Int {
@@ -41,6 +44,8 @@ enum SubtitlePrep {
             let ms = (field(i + 3) ?? "").padding(toLength: 3, withPad: "0", startingAt: 0)
             return ((n(field(i)) * 60 + n(field(i + 1))) * 60 + n(field(i + 2))) * 1000 + n(ms)
         }
+        // Words on screen can say "5:30 -> 6:30", but not to the millisecond.
+        guard line.contains("-->") || field(4) != nil && field(8) != nil else { return nil }
         return (time(1), time(5))
     }
 
@@ -54,15 +59,17 @@ enum SubtitlePrep {
         // In WebVTT a blank line always ends the cue: notes and styles follow.
         let isWebVTT = lines.first?.hasPrefix("WEBVTT") ?? false
         let starts = lines.indices.filter { times(in: lines[$0]) != nil }
-        let isNumbered = isNumber(lines[..<(starts.first ?? 0)].last { !isBlank($0) })
+        let above = lines[..<(starts.first ?? 0)]
+        let isNumbered = isNumber(above.last { !isBlank($0) })
+        // Some files have a blank line after every line, the number too.
+        let isSpaced = isNumbered && isBlank(above.last ?? "")
         let cues: [Cue] = starts.enumerated().compactMap { n, at in
             guard let (start, end) = times(in: lines[at]) else { return nil }
             var body = Array(lines[(at + 1)..<(n + 1 < starts.count ? starts[n + 1] : lines.count)])
             if isWebVTT {
                 body = Array(body.prefix { !isBlank($0) })
             } else if n + 1 < starts.count {
-                // Some files have a blank line after every line.
-                while isNumbered, let last = body.last, isBlank(last) { body.removeLast() }
+                while isSpaced, let last = body.last, isBlank(last) { body.removeLast() }
                 if isNumber(body.last) { body.removeLast() }  // the next cue's number
             }
             body = body.map { plain($0, isWebVTT: isWebVTT) }
@@ -79,10 +86,13 @@ enum SubtitlePrep {
     }
 
     /// The first line that is meant as a cue's times and can't be read as
-    /// them. Its words would end up in the cue before it.
+    /// them: it has the arrow and a time, or starts with a time to the
+    /// millisecond and has another. Its words would end up in the cue
+    /// before it.
     static func badTiming(in text: String) -> (line: Int, text: String)? {
         lines(of: text).enumerated().first { _, line in
-            line.range(of: #"\d:\d.*-->|-->.*\d:\d"#, options: .regularExpression) != nil && times(in: line) == nil
+            line.range(of: #"\d:\d.*-->|-->.*\d:\d|^\s*(?:\d+:)?\d+:\d+[.,]\d+\D.*\d:\d\d[.,]\d"#, options: .regularExpression) != nil
+                && times(in: line) == nil
         }.map { ($0.offset + 1, $0.element.trimmingCharacters(in: .whitespaces)) }
     }
 
