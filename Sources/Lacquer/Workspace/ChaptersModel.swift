@@ -24,7 +24,7 @@ final class ChaptersModel: ObservableObject {
     @Published private(set) var current: Int?
     @Published private(set) var notice: Notice?
     /// The list as it would be if the mark being dragged were let go here.
-    @Published private(set) var dragged: (index: Int, list: [DiscChapter])?
+    @Published private(set) var dragged: (index: Int, list: [DiscChapter], from: [DiscChapter])?
     @Published var timeline: ChaptersTimeline.Scale
     /// What the Fill panel offers, kept while the disc is open.
     @Published var fillMinutes = 5
@@ -32,15 +32,12 @@ final class ChaptersModel: ObservableObject {
 
     private var clockWatch: AnyCancellable?
     private var noticeTimer: Task<Void, Never>?
-    /// How things were when the mouse button went down. That press can end
-    /// typing a time, and then the rows have a new order and the player has
-    /// moved before the button under it acts.
-    private struct Press {
-        var frame: Double
-        /// The old place of each chapter, once the typed time has counted.
-        var order: [Int]?
-    }
-    private var press: Press?
+    private var numbered: (times: [Double], ids: [Int], last: Int) = ([], [], 0)
+    private var isPressed = false
+    private var typedTime: (id: Int, text: String, was: String)?
+    private var isTimeWaiting = false
+    /// What's typed in the playhead's time so far.
+    var typedPlayhead: String?
 
     init(job: EncodeJob, coordinator: EncodeCoordinator) {
         jobID = job.id
@@ -68,8 +65,33 @@ final class ChaptersModel: ObservableObject {
     var isEditable: Bool { job?.status.isEditable ?? false }
     /// Whether the disc uses the queue's setting rather than chapters of its own.
     var isFollowing: Bool { job?.chapters == nil }
-    var list: [DiscChapter] { dragged?.list ?? saved }
+    var list: [DiscChapter] {
+        let saved = saved
+        // Undo works during a drag too, and takes the chapters it started from.
+        guard let dragged, dragged.from == saved else { return saved }
+        return dragged.list
+    }
     private var saved: [DiscChapter] { job.map(coordinator.chapters(for:)) ?? [] }
+
+    /// A number for each chapter in the list. It stays with a chapter that
+    /// moves, and so do its row, the cursor in it and what's typed there.
+    var ids: [Int] {
+        let times = list.map(\.time)
+        guard times != numbered.times else { return numbered.ids }
+        var before = Dictionary(zip(numbered.times, numbered.ids), uniquingKeysWith: { first, _ in first })
+        var ids = times.map { before.removeValue(forKey: $0) }
+        // One gone and one new is a chapter that has another time now.
+        if before.count == 1, ids.filter({ $0 == nil }).count == 1, let i = ids.firstIndex(of: nil) { ids[i] = before.first?.value }
+        for i in ids.indices where ids[i] == nil {
+            numbered.last += 1
+            ids[i] = numbered.last
+        }
+        numbered = (times, ids.compactMap { $0 }, numbered.last)
+        return numbered.ids
+    }
+
+    /// Where a chapter is in the list now, if it still is.
+    func index(of id: Int) -> Int? { ids.firstIndex(of: id) }
 
     func updateCurrent(at time: Double? = nil) {
         let index = ChapterMarks.index(at: time ?? player.clock.time, in: list)
@@ -99,8 +121,9 @@ final class ChaptersModel: ObservableObject {
         guard isEditable else { return }
         let wasFollowing = isFollowing
         guard list != saved else { return }
-        press = nil
+        _ = ids
         coordinator.setChapters(list, for: jobID, action: action, merging: key)
+        _ = ids  // Each change by itself, or it isn't clear which chapter is which.
         updateCurrent()
         if wasFollowing { say("This disc now has its own chapters. The Every Disc setting no longer changes them.") }
     }
@@ -124,18 +147,6 @@ final class ChaptersModel: ObservableObject {
         }
     }
 
-    func mouseWentDown() { press = Press(frame: player.now) }
-    func keyWentDown() { press = nil }
-
-    /// The chapter a click on a row is meant for.
-    func clicked(_ row: Int) -> Int { press?.order?.firstIndex(of: row) ?? row }
-
-    /// The frame a click on a camera is meant for.
-    var clickedFrame: Double {
-        guard let press, press.order != nil else { return player.now }
-        return press.frame
-    }
-
     func delete(_ index: Int) {
         guard marks.canDelete(index, in: saved) else {
             if isEditable, saved.indices.contains(index) { say(ChapterMarks.Problem.firstStays.localizedDescription, isProblem: true) }
@@ -153,18 +164,53 @@ final class ChaptersModel: ObservableObject {
         commit(list, "Rename Chapter", merging: "chapter-name-\(index)")
     }
 
-    func setTime(_ index: Int, to text: String) {
+    /// - Parameter showing: Whether the player goes there too.
+    func setTime(_ index: Int, to text: String, showing: Bool = true) {
         attempt {
             guard let frame = timecode.typedFrame(text) else { throw ChapterMarks.Problem.notATime(text) }
             let result = try marks.setting(index, toFrame: frame, in: saved)
             guard result.list != saved else { return }
-            var order = Array(saved.indices)
-            order.insert(order.remove(at: index), at: result.index)
-            let shown = press?.frame
             commit(result.list, "Change Chapter Time")
-            press = shown.map { Press(frame: $0, order: order) }
-            player.seek(to: result.list[result.index].time)
+            if showing { player.seek(to: result.list[result.index].time) }
         }
+    }
+
+    // MARK: - Typing a time, and the click that ends it
+
+    /// What's in a row's time so far; nil when it's as it was.
+    func typing(_ text: String?, for id: Int, was: String) {
+        if let text {
+            typedTime = (id, text, was)
+        } else if typedTime?.id == id, !isPressed {
+            typedTime = nil
+        }
+    }
+
+    /// The typing ended. If a click did that, the click goes first, on the
+    /// list and the frame that were on screen.
+    func typingEnded(byReturn: Bool) {
+        if isPressed { isTimeWaiting = true } else { setTypedTime(showing: byReturn) }
+    }
+
+    /// Before a click does anything. One outside the tab can start the disc
+    /// or leave it, so a typed time counts right away.
+    func pressBegan(inTab: Bool) {
+        goToTyped()  // The click may be on Add Chapter.
+        if inTab { isPressed = true } else { setTypedTime() }
+    }
+
+    func pressEnded() {
+        isPressed = false
+        if isTimeWaiting { setTypedTime() }
+    }
+
+    private func setTypedTime(showing: Bool = false) {
+        isTimeWaiting = false
+        guard let (id, text, was) = typedTime else { return }
+        typedTime = nil
+        // Undo or an import can have changed the chapter meanwhile.
+        guard let i = index(of: id), saved.indices.contains(i), timecode.string(at: saved[i].time) == was else { return }
+        setTime(i, to: text, showing: showing)
     }
 
     /// The chapter's picture on the menu; nil goes back to a second into
@@ -179,9 +225,10 @@ final class ChaptersModel: ObservableObject {
     // MARK: - Moving a mark
 
     func drag(_ index: Int, to seconds: Double) {
-        guard isEditable, index > 0 else { return }
+        let saved = saved
+        guard isEditable, index > 0, saved.indices.contains(index) else { return }
         let list = marks.dragged(index, to: seconds, in: saved)
-        dragged = (index, list)
+        dragged = (index, list, saved)
         // The picture follows, so a mark can be placed on a cut by eye.
         player.scrub(to: list[index].time)
         current = index
@@ -190,6 +237,7 @@ final class ChaptersModel: ObservableObject {
     func endDrag() {
         guard let moved = dragged else { return }
         dragged = nil
+        guard moved.from == saved else { return updateCurrent() }
         commit(moved.list, "Move Chapter")
         player.seek(to: moved.list[moved.index].time)
     }
@@ -222,7 +270,9 @@ final class ChaptersModel: ObservableObject {
         go(to: list.lastIndex { $0.time < now } ?? 0)
     }
 
-    func goToTyped(_ text: String) {
+    func goToTyped() {
+        guard let text = typedPlayhead else { return }
+        typedPlayhead = nil
         guard let frame = timecode.typedFrame(text) else {
             return say(ChapterMarks.Problem.notATime(text).localizedDescription, isProblem: true)
         }
@@ -231,11 +281,17 @@ final class ChaptersModel: ObservableObject {
 
     // MARK: - The whole list
 
-    func fillEvery() { commit(marks.every(minutes: fillMinutes), "Fill Chapters") }
-    func fillEvenly() { commit(marks.evenly(fillCount), "Fill Chapters") }
+    /// The new list takes the place of a time that's still to count, too.
+    private func replace(with list: [DiscChapter], _ action: String) {
+        pressEnded()
+        commit(list, action)
+    }
+
+    func fillEvery() { replace(with: marks.every(minutes: fillMinutes), "Fill Chapters") }
+    func fillEvenly() { replace(with: marks.evenly(fillCount), "Fill Chapters") }
 
     func fillFromFile() {
-        commit(info.chapters.map { DiscChapter(time: timecode.snapped($0.time), name: $0.name) }, "Use Chapters in File")
+        replace(with: info.chapters.map { DiscChapter(time: timecode.snapped($0.time), name: $0.name) }, "Use Chapters in File")
     }
 
     func bringIn(_ chapters: [DiscChapter], replacing: Bool) {
@@ -245,9 +301,10 @@ final class ChaptersModel: ObservableObject {
         player.seek(to: 0)
     }
 
-    func removeAll() { commit([], "Remove Chapters") }
+    func removeAll() { replace(with: [], "Remove Chapters") }
 
     func followQueue() {
+        pressEnded()
         guard isEditable else { return }
         coordinator.setChapters(nil, for: jobID, action: "Use Every Disc Setting")
         updateCurrent()

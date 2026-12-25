@@ -47,14 +47,21 @@ final class OffscreenWindow: NSWindow {
         spin(0.15)
     }
 
-    func pressReturnInField() throws {
-        try XCTUnwrap(firstResponder as? NSTextView).doCommand(by: #selector(NSResponder.insertNewline(_:)))
+    func pressReturnInField() throws { try inField(#selector(NSResponder.insertNewline(_:))) }
+    func pressTabInField() throws { try inField(#selector(NSResponder.insertTab(_:))) }
+
+    private func inField(_ command: Selector) throws {
+        try XCTUnwrap(firstResponder as? NSTextView).doCommand(by: command)
         spin()
     }
+
+    /// Whether a click is under way. The mouse itself has no part in it.
+    private(set) static var isPressed = false
 
     /// A click, in points from the top left of the content. `held` is how
     /// long the button stays down.
     func click(_ x: Double, _ y: Double, held: Double = 0) {
+        Self.isPressed = true
         // Controls wait inside mouseDown for the button to come up, so that
         // has to be on its way first.
         var isUp = false
@@ -69,8 +76,10 @@ final class OffscreenWindow: NSWindow {
         while !isUp { spin(0.05) }
         // Wait for the mouse-up: one left behind would end the next click early.
         while let event = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.05), inMode: .default, dequeue: true) {
+            if event.type == .leftMouseUp { Self.isPressed = false }
             NSApp.sendEvent(event)
         }
+        Self.isPressed = false
         spin()
     }
 
@@ -80,7 +89,7 @@ final class OffscreenWindow: NSWindow {
                            eventNumber: 0, clickCount: 1, pressure: 1)!
     }
 
-    func click(_ rect: CGRect) { click(rect.midX, rect.midY) }
+    func click(_ rect: CGRect, held: Double = 0) { click(rect.midX, rect.midY, held: held) }
 
     /// Every view of a kind, top to bottom, with where it is from the top
     /// left of the content.

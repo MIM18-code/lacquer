@@ -70,12 +70,12 @@ struct ChaptersTimeline: View {
 
     @ObservedObject var model: ChaptersModel
     let list: [DiscChapter]
+    let ids: [Int]
     let isEditable: Bool
 
     static let height: CGFloat = 80
-    /// A mark is held by its time. The press that grabs one can end typing
-    /// a time, which puts the chapters in a new order.
-    private enum Grip { case playhead, mark(Double) }
+    /// A mark is held by its chapter's id: undo works during a drag.
+    private enum Grip { case playhead, mark(Int) }
     @State private var grip: Grip?
     @State private var hover: CGPoint?
     @Environment(\.colorScheme) private var scheme
@@ -120,7 +120,7 @@ struct ChaptersTimeline: View {
                     model.player.step($0 * model.timecode.nominal)
                 }
                 if let hover, grip == nil { label(at: hover, scale, width: geo.size.width) }
-                if case .mark(let time)? = grip, let i = held(time), list.indices.contains(i) {
+                if case .mark(let id)? = grip, let i = ids.firstIndex(of: id) {
                     tag(caption(i), x: scale.x(list[i].time), width: geo.size.width)
                 }
                 if scale.zoom > 1 { scroller(scale, width: geo.size.width) }
@@ -246,25 +246,23 @@ struct ChaptersTimeline: View {
 
     // MARK: Pointer
 
-    /// Where the mark that was grabbed is in the list now.
-    private func held(_ time: Double) -> Int? { model.dragged?.index ?? model.list.firstIndex { $0.time == time } }
-
     private var drag: some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
-                let grip = grip ?? model.timeline.mark(at: value.startLocation, in: list).map { Grip.mark(list[$0].time) } ?? .playhead
+                let grip = grip ?? model.timeline.mark(at: value.startLocation, in: list).map { Grip.mark(ids[$0]) } ?? .playhead
                 self.grip = grip
                 switch grip {
                 case .playhead: model.player.scrub(to: model.timeline.time(value.location.x))
-                case .mark(let time) where time > 0 && isEditable && abs(value.translation.width) >= 2:
-                    if let i = held(time) { model.drag(i, to: model.timeline.time(value.location.x)) }
-                case .mark: break
+                case .mark(let id):
+                    if abs(value.translation.width) >= 2, let i = model.index(of: id) {
+                        model.drag(i, to: model.timeline.time(value.location.x))
+                    }
                 }
             }
             .onEnded { value in
                 switch grip {
-                case .mark(let time)?:
-                    if model.dragged != nil { model.endDrag() } else if let i = held(time) { model.go(to: i) }
+                case .mark(let id)?:
+                    if model.dragged != nil { model.endDrag() } else if let i = model.index(of: id) { model.go(to: i) }
                 default: model.player.seek(to: model.timeline.time(value.location.x))
                 }
                 grip = nil

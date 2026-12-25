@@ -4,61 +4,87 @@ import SwiftUI
 struct ChaptersList: View {
     @ObservedObject var model: ChaptersModel
     let list: [DiscChapter]
+    let ids: [Int]
     let isEditable: Bool
-    /// The name being typed.
+    /// The chapter whose name is being typed, by its id.
     @FocusState.Binding var naming: Int?
+    /// The one whose time is.
+    @State private var timing: Int?
+
+    private struct Row: Identifiable {
+        let id: Int, index: Int
+        let chapter: DiscChapter
+    }
+    private struct Place: Equatable { let id: Int, time: Double }
 
     var body: some View {
+        let rows = zip(ids, list).enumerated().map { Row(id: $1.0, index: $0, chapter: $1.1) }
+        let typedIn = rows.first { $0.id == naming ?? timing }.map { Place(id: $0.id, time: $0.chapter.time) }
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 2) {
-                    ForEach(list.indices, id: \.self) { i in
-                        ChapterRow(model: model, index: i, chapter: list[i], isCurrent: i == model.current,
-                                   canDelete: isEditable && model.marks.canDelete(i, in: list),
-                                   isEditable: isEditable, naming: $naming) { nameNext(after: i, proxy) }
-                            .id(i)
+                    ForEach(rows) { row in
+                        ChapterRow(model: model, id: row.id, index: row.index, chapter: row.chapter, isCurrent: row.index == model.current,
+                                   canDelete: isEditable && model.marks.canDelete(row.index, in: list),
+                                   isEditable: isEditable, naming: $naming, timing: $timing) { nameNext(after: row.id, proxy) }
                     }
                 }
                 .padding(8)
             }
-            .onChange(of: model.current) { current in
-                // Keep the row being typed in still.
-                if let current, naming == nil { proxy.scrollTo(current) }
-            }
+            .onChange(of: model.current) { _ in showCurrent(proxy) }
             .onChange(of: model.notice) { notice in
                 // The message shortens the list, which can push the row out.
-                guard notice != nil, naming == nil, let current = model.current else { return }
-                DispatchQueue.main.async { proxy.scrollTo(current) }
+                if notice != nil { DispatchQueue.main.async { showCurrent(proxy) } }
             }
-            .onChange(of: naming) { row in
-                guard let row, list.indices.contains(row) else { return }
-                // Seeing the scene helps name it.
-                if row != model.current { model.go(to: row) }
+            .onChange(of: naming) { id in
+                if let id { see(id) }
+            }
+            .onChange(of: typedIn) { [typedIn] now in
+                // The chapter being typed in can have moved to where there's no row yet.
+                guard let now, now.id == typedIn?.id else { return }
+                proxy.scrollTo(now.id)
+                guard naming == now.id else { return }
+                see(now.id)
+                DispatchQueue.main.async { naming = now.id }
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Chapters")
     }
 
-    private func nameNext(after index: Int, _ proxy: ScrollViewProxy) {
-        guard index + 1 < list.count else {
+    private func showCurrent(_ proxy: ScrollViewProxy) {
+        // The row being typed in keeps still.
+        guard naming == nil, timing == nil, let current = model.current, model.ids.indices.contains(current) else { return }
+        proxy.scrollTo(model.ids[current])
+    }
+
+    /// Seeing the scene helps name it.
+    private func see(_ id: Int) {
+        if let i = model.index(of: id), i != model.current { model.go(to: i) }
+    }
+
+    private func nameNext(after id: Int, _ proxy: ScrollViewProxy) {
+        guard let i = model.index(of: id), i + 1 < model.ids.count else {
             naming = nil
             return
         }
+        let next = model.ids[i + 1]
         // The next row may not exist until it's scrolled to.
-        proxy.scrollTo(index + 1)
-        DispatchQueue.main.async { naming = index + 1 }
+        proxy.scrollTo(next)
+        DispatchQueue.main.async { naming = next }
     }
 }
 
 private struct ChapterRow: View {
     let model: ChaptersModel
+    let id: Int
     let index: Int
     let chapter: DiscChapter
     let isCurrent: Bool
     let canDelete: Bool
     let isEditable: Bool
     @FocusState.Binding var naming: Int?
+    @Binding var timing: Int?
     let onReturn: () -> Void
 
     @State private var isHovering = false
@@ -71,11 +97,9 @@ private struct ChapterRow: View {
                 .font(.callout.monospacedDigit().weight(isCurrent ? .semibold : .regular))
                 .foregroundStyle(isCurrent ? .primary : .secondary)
                 .frame(width: 20, alignment: .trailing)
+                .allowsHitTesting(false)
                 .accessibilityHidden(true)
-            Button {
-                naming = nil
-                model.go(to: model.clicked(index))
-            } label: {
+            Button(action: go) {
                 FilmStill(film: model.film, info: model.info, seconds: model.marks.picture(of: chapter), cornerRadius: 4)
                     .frame(width: 88)
                     .id(model.marks.picture(of: chapter))
@@ -88,14 +112,11 @@ private struct ChapterRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 name
                 HStack(spacing: 6) {
-                    TimecodeField(time: model.timecode.string(at: chapter.time), label: "Start of \(spoken)") { typed, was in
-                        // Undo or an import can put another chapter in this row meanwhile.
-                        guard was == model.timecode.string(at: chapter.time) else { return }
-                        model.setTime(index, to: typed)
-                        // It may have been a click on a name that ended the typing, and that row can have moved.
-                        DispatchQueue.main.async {
-                            if let row = naming, model.clicked(row) != row { naming = model.clicked(row) }
-                        }
+                    TimecodeField(time: model.timecode.string(at: chapter.time), label: "Start of \(spoken)") { _, byReturn in
+                        model.typingEnded(byReturn: byReturn)
+                    } onDraft: { draft in
+                        model.typing(draft, for: id, was: model.timecode.string(at: chapter.time))
+                        if draft != nil { timing = id } else if timing == id { timing = nil }
                     }
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
@@ -118,16 +139,21 @@ private struct ChapterRow: View {
         .background(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .fill(isCurrent ? LacquerStyle.accent.opacity(0.13) : Color.primary.opacity(isHovering ? 0.05 : 0))
+                .contentShape(Rectangle())
+                // Behind the fields: over them, a click in one makes SwiftUI drop the next click.
+                .onTapGesture(perform: go)
         )
         .contentShape(Rectangle())
-        .onTapGesture {
-            naming = nil
-            model.go(to: model.clicked(index))
-        }
         .onHover { isHovering = $0 }
+        .onDisappear { if timing == id { timing = nil } }
         .contextMenu { if isEditable { menu } }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Chapter \(index + 1)")
+    }
+
+    private func go() {
+        naming = nil
+        model.go(to: index)
     }
 
     private var name: some View {
@@ -136,7 +162,7 @@ private struct ChapterRow: View {
         }))
         .textFieldStyle(.plain)
         .font(.body)
-        .focused($naming, equals: index)
+        .focused($naming, equals: id)
         .onSubmit(onReturn)
         .onExitCommand { naming = nil }
         .disabled(!isEditable)
@@ -146,11 +172,11 @@ private struct ChapterRow: View {
         .padding(.vertical, 2)
         .background(
             RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .fill(naming == index ? Color(nsColor: .textBackgroundColor) : Color.primary.opacity(isEditable ? isHovering ? 0.1 : 0.05 : 0))
+                .fill(naming == id ? Color(nsColor: .textBackgroundColor) : Color.primary.opacity(isEditable ? isHovering ? 0.1 : 0.05 : 0))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .strokeBorder(LacquerStyle.accent.opacity(naming == index ? 0.8 : 0), lineWidth: 1.5)
+                .strokeBorder(LacquerStyle.accent.opacity(naming == id ? 0.8 : 0), lineWidth: 1.5)
         )
         .padding(.leading, -5)
         .help(isEditable ? "Click to name this chapter. The menu shows the name." : "")
@@ -159,12 +185,12 @@ private struct ChapterRow: View {
 
     private var actions: some View {
         HStack(spacing: 2) {
-            Button { model.setPicture(model.clicked(index), to: model.clickedFrame) } label: {
+            Button { model.setPicture(index, to: model.player.now) } label: {
                 Image(systemName: "camera").frame(width: 24, height: 24).contentShape(Rectangle())
             }
             .help("Use the frame in the player as this chapter's menu picture")
             .accessibilityLabel("Use Current Frame for \(spoken)")
-            Button { model.delete(model.clicked(index)) } label: {
+            Button { model.delete(index) } label: {
                 Image(systemName: "trash").frame(width: 24, height: 24).contentShape(Rectangle())
             }
             .disabled(!canDelete)
@@ -179,11 +205,11 @@ private struct ChapterRow: View {
 
     @ViewBuilder
     private var menu: some View {
-        Button("Use Current Frame as Picture") { model.setPicture(model.clicked(index), to: model.clickedFrame) }
-        Button("Use Automatic Picture") { model.setPicture(model.clicked(index), to: nil) }
+        Button("Use Current Frame as Picture") { model.setPicture(index, to: model.player.now) }
+        Button("Use Automatic Picture") { model.setPicture(index, to: nil) }
             .disabled(chapter.frame == nil)
         Divider()
-        Button("Delete Chapter") { model.delete(model.clicked(index)) }
+        Button("Delete Chapter") { model.delete(index) }
             .disabled(!canDelete)
     }
 }
@@ -193,19 +219,30 @@ private struct ChapterRow: View {
 struct TimecodeField: View {
     let time: String
     let label: String
-    /// Called with what was typed and the time that was there before.
-    let accept: (_ typed: String, _ was: String) -> Void
+    /// Called with what was typed and whether Return ended it.
+    let accept: (_ typed: String, _ byReturn: Bool) -> Void
+    /// What's typed so far; nil when that's nothing, or no longer wanted.
+    var onDraft: (String?) -> Void = { _ in }
 
     @State private var draft: String?
     /// The draft before any typing. The time may have moved on since.
     @State private var untouched = ""
+    @State private var byReturn = false
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        TextField("", text: Binding(get: { draft ?? time }, set: { if isFocused { draft = $0 } }))
+        TextField("", text: Binding(get: { draft ?? time }, set: { new in
+            guard isFocused else { return }
+            // A field that gets the cursor sets its text once, before any typing.
+            onDraft(new == (draft == nil ? time : untouched) ? nil : new)
+            draft = new
+        }))
             .textFieldStyle(.plain)
             .focused($isFocused)
-            .onSubmit { isFocused = false }
+            .onSubmit {
+                byReturn = true
+                isFocused = false
+            }
             .onExitCommand {
                 draft = nil
                 isFocused = false
@@ -215,9 +252,11 @@ struct TimecodeField: View {
                     // Hold still while typing, even if the film is playing.
                     draft = time
                     untouched = time
+                    byReturn = false
                 } else {
-                    if let draft, draft != untouched { accept(draft, untouched) }
+                    if let draft, draft != untouched { accept(draft, byReturn) }
                     draft = nil
+                    onDraft(nil)
                 }
             }
             .accessibilityLabel(label)

@@ -149,30 +149,83 @@ final class ChaptersEditorTests: XCTestCase {
         XCTAssertNil(c.jobs[0].chapters)
     }
 
-    /// The click that ends typing a time lands on a row's button after the
-    /// rows have a new order.
-    func testAClickAfterATypedTimeIsForTheRowItWasOn() throws {
-        let (_, model) = try coordinator(duration: 1200)
-        XCTAssertEqual(model.list.map(\.time), [0, 300, 600, 900])
-        model.player.seek(to: 500)
-        model.mouseWentDown()
-        XCTAssertEqual(model.clicked(2), 2)
+    /// A row, its cursor and a dragged mark go by the chapter's id.
+    func testAChapterKeepsItsIdWhenItMoves() throws {
+        let (c, model) = try coordinator(duration: 1200)
+        let ids = model.ids
+        XCTAssertEqual(Set(ids).count, 4)
         model.setTime(1, to: "12:00")
         XCTAssertEqual(model.list.map(\.time), [0, 600, 720, 900])
-        // However long the button is held.
-        RunLoop.main.run(until: Date().addingTimeInterval(0.7))
-        XCTAssertEqual((0..<4).map(model.clicked), [0, 2, 1, 3])
-        XCTAssertEqual(model.clickedFrame, 500)
-        model.delete(model.clicked(2))
-        XCTAssertEqual(model.list.map(\.time), [0, 720, 900])
-        XCTAssertEqual(model.clicked(2), 2)
+        XCTAssertEqual(model.ids, [ids[0], ids[2], ids[1], ids[3]])
+        model.rename(2, to: "Storm")
+        model.drag(2, to: 800)
+        XCTAssertEqual(model.ids[2], ids[1])
+        model.endDrag()
+        model.delete(1)
+        XCTAssertEqual(model.ids, [ids[0], ids[1], ids[3]])
+        c.undo()
+        XCTAssertFalse(ids.contains(model.ids[1]), "A row that comes back is a new one")
+        XCTAssertEqual(model.index(of: ids[3]), 3)
+    }
 
-        // Return ends the typing too, and nothing was clicked.
-        model.keyWentDown()
-        model.setTime(1, to: "16:00")
-        XCTAssertEqual(model.list.map(\.time), [0, 900, 960])
-        XCTAssertEqual(model.clicked(1), 1)
-        XCTAssertEqual(model.clickedFrame, 960)
+    /// The click that ends typing a time is for the list as it was.
+    func testATypedTimeWaitsForTheClickThatEndsIt() throws {
+        let (c, model) = try coordinator(duration: 1200)
+        let second = model.ids[1]
+        func typeATime() { model.typing("12:00", for: second, was: "00:05:00:00") }
+        model.player.seek(to: 500)
+        typeATime()
+        model.pressBegan(inTab: true)
+        model.typingEnded(byReturn: false)
+        model.typing(nil, for: second, was: "00:05:00:00")
+        XCTAssertEqual(model.list.map(\.time), [0, 300, 600, 900])
+        model.delete(2)
+        model.pressEnded()
+        XCTAssertEqual(model.list.map(\.time), [0, 720, 900])
+        XCTAssertEqual(model.player.clock.time, 500, "Only Return goes to the typed time")
+
+        // A click that only moves the cursor in the field doesn't end the typing.
+        while c.canUndo {
+            c.undo()
+            XCTAssertEqual(model.ids[1], second)
+        }
+        typeATime()
+        model.pressBegan(inTab: true)
+        model.pressEnded()
+        XCTAssertEqual(model.list.map(\.time), [0, 300, 600, 900])
+        // One on Start does, before the disc starts.
+        model.pressBegan(inTab: false)
+        XCTAssertEqual(model.list.map(\.time), [0, 600, 720, 900])
+        c.undo()
+        // A whole new list replaces the typed time too.
+        typeATime()
+        model.pressBegan(inTab: true)
+        model.typingEnded(byReturn: false)
+        model.followQueue()
+        model.pressEnded()
+        XCTAssertNil(c.jobs[0].chapters)
+
+        // A time typed for the playhead counts before the click, which can be on Add Chapter.
+        model.typedPlayhead = "2:00"
+        model.pressBegan(inTab: true)
+        model.add()
+        model.pressEnded()
+        XCTAssertEqual(model.list.map(\.time), [0, 120, 300, 600, 900])
+    }
+
+    func testUndoDuringADrag() throws {
+        let (c, model) = try coordinator(duration: 1200)
+        model.player.seek(to: 1000)
+        model.add()
+        let last = model.ids[4]
+        model.drag(4, to: 1050)
+        c.undo()
+        XCTAssertEqual(model.list.map(\.time), [0, 300, 600, 900])
+        XCTAssertNil(model.index(of: last))
+        model.drag(4, to: 1060)
+        model.endDrag()
+        XCTAssertEqual(model.list.map(\.time), [0, 300, 600, 900])
+        XCTAssertNil(c.jobs[0].chapters)
     }
 
     /// The same in a window: a time is typed in the second row, then
@@ -182,39 +235,149 @@ final class ChaptersEditorTests: XCTestCase {
         let (c, model) = try coordinator(duration: 1200)
         let window = window(c, model)
         defer { window.close() }
-        func row(_ time: String) throws -> CGRect {
-            try XCTUnwrap(window.all(NSTextField.self).first { $0.view.stringValue == time }?.frame)
-        }
+        let third = try field("00:10:00:00", window)
         func typeATime() throws {
             while c.canUndo { c.undo() }
             model.player.seek(to: 650)
             window.spin()
             XCTAssertEqual(model.list.map(\.time), [0, 300, 600, 900])
-            window.click(try row("00:05:00:00"))
-            window.waitUntil { window.firstResponder is NSText }
-            (window.firstResponder as? NSText)?.selectAll(nil)
-            try window.type("12:00")
+            try type("12:00", over: "00:05:00:00", window)
         }
-        let third = try row("00:10:00:00")
 
         try typeATime()
         window.click(third.minX - 60, third.midY, held: 0.8)
+        window.waitUntil { model.list[1].time == 600 }
         XCTAssertEqual(model.list.map(\.time), [0, 600, 720, 900])
         XCTAssertEqual(model.player.clock.time, 600, "The picture of the chapter at 10:00")
 
         // The camera of the chapter the playhead is in.
         try typeATime()
         window.click(try XCTUnwrap(window.contentView).bounds.width - 52, third.midY - 10, held: 0.8)
+        window.waitUntil { model.list[1].time == 600 }
         XCTAssertEqual(model.list.map(\.time), [0, 600, 720, 900])
         XCTAssertEqual(model.list.map(\.frame), [nil, 650, nil, nil])
 
-        // A name.
+        // A name, and Tab, which goes to the same one.
+        for ending in ["click", "tab"] {
+            try typeATime()
+            if ending == "tab" { try window.pressTabInField() } else { window.click(third.minX + 10, third.minY - 12, held: 0.3) }
+            window.waitUntil { model.list[1].time == 600 }
+            window.spin(0.5)
+            try window.type("Storm")
+            XCTAssertEqual(model.list.map(\.name), ["", "Storm", "", ""], ending)
+            XCTAssertEqual(model.player.clock.time, 650, "Naming the chapter on screen doesn't move the film: \(ending)")
+        }
+
+        // Another time.
         try typeATime()
-        window.click(try XCTUnwrap(window.all(NSTextField.self).last { $0.frame.maxY < third.midY && $0.frame.minX < third.midX }?.frame))
+        window.click(third, held: 0.3)
         window.waitUntil { model.list[1].time == 600 }
         window.spin(0.5)
+        (window.firstResponder as? NSText)?.selectAll(nil)
+        try window.type("11:00")
+        try window.pressReturnInField()
+        XCTAssertEqual(model.list.map(\.time), [0, 660, 720, 900])
+        XCTAssertEqual(model.player.clock.time, 660)
+
+        // Add Chapter, at the frame that was showing.
+        try typeATime()
+        let clock = try XCTUnwrap(window.all(NSTextField.self).last?.frame)
+        window.click(third.minX - 190, clock.midY, held: 0.3)
+        window.waitUntil { model.list.count == 5 && model.list[1].time == 600 }
+        XCTAssertEqual(model.list.map(\.time), [0, 600, 650, 720, 900])
+        XCTAssertEqual(model.player.clock.time, 650)
+    }
+
+    /// The typed time sends the chapter to where the list hasn't a row yet.
+    func testATypedTimeFarDownTheList() throws {
+        showsStills()
+        let (c, model) = try coordinator(duration: 7200)
+        let window = window(c, model)
+        defer { window.close() }
+        XCTAssertEqual(model.list.count, 24)
+        let third = try field("00:10:00:00", window), own = try field("00:05:00:00", window)
+
+        try type("1:42:30", over: "00:05:00:00", window)
+        window.click(third.minX - 60, third.midY, held: 0.5)
+        window.waitUntil { model.list.last { $0.time < 6151 }?.time == 6150 }
+        XCTAssertTrue(model.list.map(\.time).contains(6150))
+        XCTAssertEqual(model.player.clock.time, 600)
+
+        c.undo()
+        window.spin()
+        try type("1:42:30", over: "00:05:00:00", window)
+        window.click(own.minX + 10, own.minY - 12, held: 0.3)
+        window.waitUntil { model.list.map(\.time).contains(6150) }
+        window.spin(1)
         try window.type("Storm")
-        XCTAssertEqual(model.list.map(\.name), ["", "Storm", "", ""])
+        XCTAssertEqual(model.list.filter { !$0.name.isEmpty }.map(\.time), [6150])
+        XCTAssertEqual(model.player.clock.time, 6150)
+    }
+
+    /// The film shows the mark being dragged, not the chapter with the cursor in its name.
+    func testDraggingAMarkWhileNamingAnotherChapter() throws {
+        showsStills()
+        let (c, model) = try coordinator(duration: 1200)
+        let window = window(c, model)
+        defer { window.close() }
+        let own = try field("00:05:00:00", window)
+        window.click(own.minX + 10, own.minY - 12)
+        window.waitUntil { window.firstResponder is NSText && model.player.clock.time == 300 }
+        for time in [950.0, 1000] {
+            model.drag(3, to: time)
+            window.spin()
+            XCTAssertEqual(model.player.clock.time, time)
+        }
+        model.endDrag()
+        XCTAssertEqual(model.list.map(\.time), [0, 300, 600, 1000])
+        XCTAssertEqual(model.player.clock.time, 1000)
+    }
+
+    /// Moving the cursor within what's typed isn't the end of it.
+    func testAClickInThePlayheadTimeBeingTyped() throws {
+        showsStills()
+        let (c, model) = try coordinator(duration: 1200)
+        let window = window(c, model)
+        defer { window.close() }
+        model.player.seek(to: 100)
+        window.spin()
+        try type("1:", over: "00:01:40:00", window)
+        let clock = try XCTUnwrap(window.all(NSTextField.self).last?.frame)
+        window.click(clock.minX + 8, clock.midY)
+        XCTAssertEqual(model.player.clock.time, 100)
+        XCTAssertNil(model.notice)
+        (window.firstResponder as? NSText)?.selectAll(nil)
+        try window.type("2:00")
+        try window.pressReturnInField()
+        XCTAssertEqual(model.player.clock.time, 120)
+    }
+
+    /// Start, the disc list and the other tabs don't leave a typed time behind.
+    func testAClickOutsideTheTabEndsTypingToo() throws {
+        showsStills()
+        let (c, model) = try coordinator()
+        let window = OffscreenWindow(VStack(spacing: 0) {
+            Color.clear.frame(height: 60)
+            ChaptersWorkspace(model: model).environmentObject(c)
+        })
+        defer { window.close() }
+        try type("6:00", over: "00:05:00:00", window)
+        window.click(500, 30)
+        window.waitUntil { model.list[1].time == 360 }
+        XCTAssertEqual(model.list.map(\.time), [0, 360])
+    }
+
+    private func field(_ time: String, _ window: OffscreenWindow) throws -> CGRect {
+        try XCTUnwrap(window.all(NSTextField.self).first { $0.view.stringValue == time }?.frame)
+    }
+
+    private func type(_ time: String, over old: String, _ window: OffscreenWindow) throws {
+        window.click(try field(old, window))
+        window.waitUntil { (window.firstResponder as? NSText)?.string == old }
+        let editor = try XCTUnwrap(window.firstResponder as? NSText)
+        XCTAssertEqual(editor.string, old, "The cursor is in another field")
+        editor.selectAll(nil)
+        try window.type(time)
     }
 
     func testTypingANameUndoesAsOneStep() throws {
@@ -240,7 +403,7 @@ final class ChaptersEditorTests: XCTestCase {
         let (c, model) = try coordinator()
         model.player.seek(to: 350)
         XCTAssertEqual(model.current, 1)
-        model.setPicture(1, to: model.clickedFrame)
+        model.setPicture(1, to: model.player.now)
         XCTAssertEqual(c.jobs[0].chapters?[1].frame, 350)
         model.add()
         XCTAssertEqual(model.list.map(\.time), [0, 300, 350])
@@ -355,7 +518,8 @@ final class ChaptersEditorTests: XCTestCase {
     // MARK: Keys and clicks, in a real window
 
     private func window(_ c: EncodeCoordinator, _ model: ChaptersModel) -> OffscreenWindow {
-        OffscreenWindow(ChaptersWorkspace(model: model).environmentObject(c))
+        ChapterKeyListener.Listener.isMouseDown = { OffscreenWindow.isPressed }
+        return OffscreenWindow(ChaptersWorkspace(model: model).environmentObject(c))
     }
 
     func testKeysWorkAndStayOutOfNames() throws {
@@ -487,16 +651,13 @@ final class ChaptersEditorTests: XCTestCase {
             (window.firstResponder as? NSText)?.selectAll(nil)
             try window.type("6:00")
         }
+        // The chapter's row moves down, and the typing with it.
         try typeATime()
         model.player.seek(to: 100)
         model.add()
         window.spin()
         try window.pressReturnInField()
-        XCTAssertEqual(model.list.map(\.time), [0, 100, 300])
-        // With the row left alone the time counts.
-        try typeATime()
-        try window.pressReturnInField()
-        XCTAssertEqual(model.list.map(\.time), [0, 300, 360])
+        XCTAssertEqual(model.list.map(\.time), [0, 100, 360])
     }
 
     func testAMessageLeavesTheListAsWideAsItWas() throws {

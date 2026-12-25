@@ -18,6 +18,7 @@ struct ChaptersWorkspace: View {
     @EnvironmentObject private var coordinator: EncodeCoordinator
     @StateObject private var model: ChaptersModel
     @Binding private var listWasClicked: Bool
+    /// The chapter whose name is being typed, by its id.
     @FocusState private var naming: Int?
     @State private var isFilling = false
     @State private var isShowingKeys = false
@@ -35,7 +36,7 @@ struct ChaptersWorkspace: View {
     }
 
     var body: some View {
-        let list = model.list, isEditable = model.isEditable
+        let list = model.list, ids = model.ids, isEditable = model.isEditable
         GeometryReader { geo in
             VStack(spacing: 0) {
                 header(list, isEditable)
@@ -50,7 +51,7 @@ struct ChaptersWorkspace: View {
                         if list.isEmpty {
                             empty(isEditable)
                         } else {
-                            ChaptersList(model: model, list: list, isEditable: isEditable, naming: $naming)
+                            ChaptersList(model: model, list: list, ids: ids, isEditable: isEditable, naming: $naming)
                         }
                     }
                     .frame(maxHeight: .infinity)
@@ -62,15 +63,15 @@ struct ChaptersWorkspace: View {
                     .frame(width: min(440, max(min(324, geo.size.width - 388), geo.size.width * 0.38)))
                 }
                 Divider()
-                ChaptersTimeline(model: model, list: list, isEditable: isEditable)
+                ChaptersTimeline(model: model, list: list, ids: ids, isEditable: isEditable)
                     .padding(.leading, 15)
                     .padding(.trailing, 8)
                     .padding(.vertical, 6)
             }
         }
         .background(Color(nsColor: .textBackgroundColor))
-        .background(ChapterKeyListener(listWasClicked: $listWasClicked, onKey: press, onKeyDown: model.keyWentDown,
-                                       onMouseDown: model.mouseWentDown, onClose: model.player.close))
+        .background(ChapterKeyListener(listWasClicked: $listWasClicked, onKey: press, onPress: model.pressBegan,
+                                       onRelease: model.pressEnded, onClose: model.player.close))
         .overlay {
             if isDropTargeted { DropHint(text: "Import a chapter list, or add films as new discs") }
         }
@@ -239,7 +240,7 @@ struct ChaptersWorkspace: View {
         case .end: model.player.seek(to: model.info.pictureDuration)
         case .add: model.add()
         case .delete: if let i = model.current { model.delete(i) }
-        case .rename: if model.isEditable { naming = model.current }
+        case .rename: if let i = model.current, model.isEditable, model.ids.indices.contains(i) { naming = model.ids[i] }
         case .nudge(let frames): model.nudge(frames)
         case .nudgeSecond(let count): model.nudge(count * second)
         case .zoomIn: model.timeline.zoom(to: model.timeline.zoom * 2, around: model.player.clock.time)
@@ -341,7 +342,9 @@ private struct TransportBar: View {
         let model: ChaptersModel
 
         var body: some View {
-            TimecodeField(time: model.timecode.string(at: clock.time), label: "Playhead timecode") { typed, _ in model.goToTyped(typed) }
+            TimecodeField(time: model.timecode.string(at: clock.time), label: "Playhead timecode") { _, _ in
+                model.goToTyped()
+            } onDraft: { model.typedPlayhead = $0 }
                 .font(.system(size: 15, weight: .medium).monospacedDigit())
                 .frame(width: 98)
                 .help("Click to type a time to go to")

@@ -75,19 +75,26 @@ struct ChapterKeyListener: NSViewRepresentable {
     /// then are Delete, Return, Space and the up and down arrows the list's.
     @Binding var listWasClicked: Bool
     var onKey: (ChapterKey) -> Void
-    /// Any key or press in the window, before anything acts on it.
-    var onKeyDown: () -> Void
-    var onMouseDown: () -> Void
+    /// Before a click does anything, with whether it's in the tab, and once
+    /// one in the tab has.
+    var onPress: (_ inTab: Bool) -> Void
+    var onRelease: () -> Void
     var onClose: () -> Void
 
     final class Listener: NSView {
         var onKey: (ChapterKey) -> Void = { _ in }
-        var onKeyDown: () -> Void = {}
-        var onMouseDown: () -> Void = {}
+        var onPress: (Bool) -> Void = { _ in }
+        var onRelease: () -> Void = {}
         var onClose: () -> Void = {}
         var listWasClicked: Binding<Bool> = .constant(false)
         private var monitors: [Any] = []
         private var closing: NSObjectProtocol?
+        /// Runs from a press in the tab until its click has done its work.
+        private var press: Timer?
+        private var wasOnText = false
+
+        /// Whether a mouse button is down. Clicks in tests aren't the mouse's.
+        static var isMouseDown: () -> Bool = { NSEvent.pressedMouseButtons != 0 }
 
         override var acceptsFirstResponder: Bool { true }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -107,7 +114,10 @@ struct ChapterKeyListener: NSViewRepresentable {
             ].compactMap { $0 }
             closing = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window,
                                                              queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.onClose() }
+                MainActor.assumeIsolated {
+                    self?.release()
+                    self?.onClose()
+                }
             }
             DispatchQueue.main.async { [weak self] in
                 // Otherwise the disc list keeps the keyboard, or a new
@@ -121,6 +131,7 @@ struct ChapterKeyListener: NSViewRepresentable {
         }
 
         func stop() {
+            release()
             monitors.forEach(NSEvent.removeMonitor)
             if let closing { NotificationCenter.default.removeObserver(closing) }
             monitors = []
@@ -129,22 +140,53 @@ struct ChapterKeyListener: NSViewRepresentable {
 
         /// The picture, the rows and the buttons don't take the keyboard
         /// when clicked. It would stay with the disc list, or with a field.
+        /// So the tab takes it, once the click has done its work.
         private func clicked(_ event: NSEvent) {
             guard let window, event.window === window, window.attachedSheet == nil else { return }
-            onMouseDown()
             let target = window.contentView?.superview?.hitTest(event.locationInWindow)
+            let isText = target is NSText || target is NSTextField
             if bounds.contains(convert(event.locationInWindow, from: nil)) {
                 listWasClicked.wrappedValue = false
-                if !(target is NSText || target is NSTextField) { window.makeFirstResponder(self) }
-            } else if let target, sequence(first: target, next: \.superview).contains(where: { $0 is NSTableView }) {
-                listWasClicked.wrappedValue = true
+                // One in the text being typed only moves the cursor.
+                if !(target is NSText && target === window.firstResponder) { begin(onText: isText) }
+            } else {
+                onPress(false)
+                if let target, sequence(first: target, next: \.superview).contains(where: { $0 is NSTableView }) {
+                    listWasClicked.wrappedValue = true
+                }
             }
+        }
+
+        private func begin(onText: Bool) {
+            release()
+            wasOnText = onText
+            var ticksUp = 0
+            // Buttons and menus run the main loop in another mode until they've
+            // acted. After the rest, a few ticks let the click get where it goes.
+            let timer = Timer(timeInterval: 0.04, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    ticksUp = Self.isMouseDown() ? 0 : ticksUp + 1
+                    if ticksUp == 3 { self?.release() }
+                }
+            }
+            RunLoop.main.add(timer, forMode: .default)
+            press = timer
+            onPress(true)
+        }
+
+        /// The click is done, or something else comes first.
+        private func release() {
+            guard let press else { return }
+            press.invalidate()
+            self.press = nil
+            onRelease()
+            if !wasOnText { window?.makeFirstResponder(self) }
         }
 
         /// Whether the event was one of the tab's keys, and used.
         func take(_ event: NSEvent) -> Bool {
             guard let window, event.window === window, window.attachedSheet == nil else { return false }
-            onKeyDown()
+            release()
             guard let key = ChapterKey(keyCode: event.keyCode, characters: event.charactersIgnoringModifiers ?? "",
                                        modifiers: event.modifierFlags) else { return false }
             let focused = window.firstResponder
@@ -161,8 +203,8 @@ struct ChapterKeyListener: NSViewRepresentable {
     func updateNSView(_ view: Listener, context: Context) {
         view.listWasClicked = $listWasClicked
         view.onKey = onKey
-        view.onKeyDown = onKeyDown
-        view.onMouseDown = onMouseDown
+        view.onPress = onPress
+        view.onRelease = onRelease
         view.onClose = onClose
     }
     static func dismantleNSView(_ view: Listener, coordinator: ()) { view.stop() }
