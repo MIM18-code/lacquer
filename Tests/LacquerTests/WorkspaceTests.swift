@@ -65,6 +65,12 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(tooLong.mark, .blocked)
     }
 
+    func testARateJustUnderALimitDoesNotReadAsTheLimit() {
+        XCTAssertEqual(formatMbps(7_990_000), "7.9 Mbps")
+        XCTAssertEqual(formatMbps(8_000_000), "8.0 Mbps")
+        XCTAssertEqual(formatMbps(34_560_000), "34.5 Mbps")
+    }
+
     func testRunningDiscsSayPercentStageAndTimeLeft() {
         let now = Date(timeIntervalSince1970: 10_000)
         var job = film()

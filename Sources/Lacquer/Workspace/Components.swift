@@ -28,8 +28,9 @@ func formatGB(_ bytes: Int64) -> String {
     return String(format: "%.1f GB", gb)
 }
 
+/// Rounds down, so a rate just under a limit never reads as the limit itself.
 func formatMbps(_ bitsPerSecond: Int) -> String {
-    String(format: "%.1f Mbps", Double(bitsPerSecond) / 1_000_000)
+    String(format: "%.1f Mbps", Double(bitsPerSecond / 100_000) / 10)
 }
 
 /// A filled lacquer-red button. Toolbars ignore `.borderedProminent`, and a

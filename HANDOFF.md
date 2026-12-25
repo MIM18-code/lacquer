@@ -65,7 +65,7 @@ Branch `feature/menu-studio`. A new window, a menu studio, a chapter editor and 
 - Menu stills taken from untagged HD masters were read as BT.601 and came out with shifted reds and greens.
 - Sound that leads the picture came out late when a track the disc doesn't use starts even earlier, because ffmpeg counts time from the earliest stream in the file.
 - The player's own title search started the film at the scene picked last, and sent an extra back to the button that had played it last. Titles now clear what a button asked for.
-- tsMuxeR stopped at the first thing in an .srt it didn't expect, after the encode, and the rest of the subtitles were missing. Lacquer now reads .srt and .vtt itself, writes a plain .srt for tsMuxeR, and refuses a time it can't read when the file is added.
+- tsMuxeR gives up at the first thing in an .srt it doesn't expect, and only after the encode. Lacquer now reads .srt and .vtt itself, writes a plain .srt for tsMuxeR, and refuses a time it can't read when the file is added.
 - A menu the writer couldn't write was only refused after the encode. The menu check now rehearses all of it, graphics, background and sound, before the film starts.
 
 **Not verified**

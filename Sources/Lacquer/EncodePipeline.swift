@@ -174,7 +174,7 @@ struct EncodePlan: Equatable, Sendable {
                 + " too long for \(disc.shortName). To fit, \(advice).", short: "Won't fit on \(disc.shortName)"))
         } else if checksDisc && vBitrate < BluRayEncoder.videoBitrateQualityFloor {
             warnings.append(PlanWarning(level: .caution, text:
-                "Video gets \(formatMbps(vBitrate / 100_000 * 100_000)) to fit \(disc.shortName). Below 8 Mbps, compression starts to show."
+                "Video gets \(formatMbps(vBitrate)) to fit \(disc.shortName). Below 8 Mbps, compression starts to show."
                 + (disc == .bd25 ? " BD-50 would double it." : ""), short: "Compression may show"))
         }
         warnings += sourceWarnings(info: info, standard: req.standard, audio: req.audio, capabilities: capabilities)

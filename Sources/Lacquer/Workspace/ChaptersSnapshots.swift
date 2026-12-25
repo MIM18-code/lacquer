@@ -4,7 +4,8 @@ import SwiftUI
 @MainActor
 enum ChaptersSnapshots {
     private static let normal = NSSize(width: 1000, height: 700)
-    private static let smallest = NSSize(width: 740, height: 560)
+    /// What the smallest window leaves beside the disc list.
+    private static let smallest = NSSize(width: 719, height: 560)
 
     static var scenes: [Snapshot.Scene] {
         [
