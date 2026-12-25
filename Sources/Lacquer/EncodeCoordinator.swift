@@ -604,6 +604,11 @@ final class EncodeCoordinator: ObservableObject {
     // MARK: - Run
 
     func start() {
+        // A time counts once its field gives up the keyboard, which ⌘↩ and
+        // the menu bar don't ask of it. It has until the first disc runs.
+        for window in NSApp?.windows ?? [] where (window.firstResponder as? NSText)?.isFieldEditor == true {
+            window.makeFirstResponder(nil)
+        }
         guard runTask == nil, tools != nil, !isRestoring else { return }
         // A chosen output folder that can't be written would fail every
         // job in turn; catch it once, up front.

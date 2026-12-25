@@ -34,10 +34,13 @@ final class ChaptersModel: ObservableObject {
     private var noticeTimer: Task<Void, Never>?
     private var numbered: (times: [Double], ids: [Int], last: Int) = ([], [], 0)
     private var isPressed = false
+    /// What's under the mouse keeps still until its click is done.
+    private var isHeld = false
     private var typedTime: (id: Int, text: String, was: String)?
     private var isTimeWaiting = false
     /// What's typed in the playhead's time so far.
     var typedPlayhead: String?
+    var pasteboard = NSPasteboard.general
 
     init(job: EncodeJob, coordinator: EncodeCoordinator) {
         jobID = job.id
@@ -48,16 +51,19 @@ final class ChaptersModel: ObservableObject {
         timeline = .init(duration: job.mediaInfo.pictureDuration)
         self.coordinator = coordinator
         clockWatch = player.clock.$time.sink { [weak self] time in
-            guard let self else { return }
-            self.updateCurrent(at: time)
-            // Someone looking at another part of the film stays there while it plays.
-            let clock = self.player.clock
-            guard !clock.isRunning || self.timeline.shows(clock.time) else { return }
-            var scale = self.timeline
-            scale.reveal(time)
-            // Publishing redraws the tab, so not on every tick of the clock.
-            if scale != self.timeline { self.timeline = scale }
+            guard let self, !self.isHeld else { return }
+            self.follow(time)
         }
+    }
+
+    private func follow(_ time: Double) {
+        updateCurrent(at: time)
+        // Someone looking at another part of the film stays there while it plays.
+        guard !player.clock.isRunning || timeline.shows(player.clock.time) else { return }
+        var scale = timeline
+        scale.reveal(time)
+        // Publishing redraws the tab, so not on every tick of the clock.
+        if scale != timeline { timeline = scale }
     }
 
     var timecode: FilmTimecode { marks.timecode }
@@ -195,6 +201,7 @@ final class ChaptersModel: ObservableObject {
     /// Before a click does anything. One outside the tab can start the disc
     /// or leave it, so a typed time counts right away.
     func pressBegan(inTab: Bool) {
+        isHeld = inTab && typedPlayhead != nil
         goToTyped()  // The click may be on Add Chapter.
         if inTab { isPressed = true } else { setTypedTime() }
     }
@@ -202,6 +209,10 @@ final class ChaptersModel: ObservableObject {
     func pressEnded() {
         isPressed = false
         if isTimeWaiting { setTypedTime() }
+        if isHeld {
+            isHeld = false
+            follow(player.clock.time)
+        }
     }
 
     private func setTypedTime(showing: Bool = false) {
@@ -256,7 +267,10 @@ final class ChaptersModel: ObservableObject {
 
     func go(to index: Int) {
         guard list.indices.contains(index) else { return }
-        player.seek(to: list[index].time)
+        let id = ids[index]
+        // Someone who types a chapter's time and goes to it means the new one.
+        if typedTime?.id == id { setTypedTime() }
+        if let i = self.index(of: id) { player.seek(to: list[i].time) }
     }
 
     func goToNext() {
@@ -283,7 +297,7 @@ final class ChaptersModel: ObservableObject {
 
     /// The new list takes the place of a time that's still to count, too.
     private func replace(with list: [DiscChapter], _ action: String) {
-        pressEnded()
+        typedTime = nil
         commit(list, action)
     }
 
@@ -304,7 +318,7 @@ final class ChaptersModel: ObservableObject {
     func removeAll() { replace(with: [], "Remove Chapters") }
 
     func followQueue() {
-        pressEnded()
+        typedTime = nil
         guard isEditable else { return }
         coordinator.setChapters(nil, for: jobID, action: "Use Every Disc Setting")
         updateCurrent()
@@ -321,8 +335,9 @@ final class ChaptersModel: ObservableObject {
     }
 
     func copy(frames: Bool) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(marks.text(list, frames: frames), forType: .string)
+        setTypedTime()
+        pasteboard.clearContents()
+        pasteboard.setString(marks.text(list, frames: frames), forType: .string)
         say(list.count == 1 ? "Copied 1 chapter." : "Copied \(list.count) chapters.")
     }
 }

@@ -197,20 +197,84 @@ final class ChaptersEditorTests: XCTestCase {
         model.pressBegan(inTab: false)
         XCTAssertEqual(model.list.map(\.time), [0, 600, 720, 900])
         c.undo()
-        // A whole new list replaces the typed time too.
+        // A whole new list replaces the typed time too. A button leaves the
+        // cursor in the field until the click is done.
+        model.rename(2, to: "Storm")
         typeATime()
         model.pressBegan(inTab: true)
-        model.typingEnded(byReturn: false)
         model.followQueue()
         model.pressEnded()
+        model.typingEnded(byReturn: false)
         XCTAssertNil(c.jobs[0].chapters)
 
-        // A time typed for the playhead counts before the click, which can be on Add Chapter.
-        model.typedPlayhead = "2:00"
+        // Going to the chapter goes to where it is with the typed time, and a copy has it.
+        typeATime()
         model.pressBegan(inTab: true)
+        model.go(to: 1)
+        model.pressEnded()
+        XCTAssertEqual(model.player.clock.time, 720)
+        c.undo()
+        model.pasteboard = .withUniqueName()
+        defer { model.pasteboard.releaseGlobally() }
+        typeATime()
+        model.pressBegan(inTab: true)
+        model.copy(frames: true)
+        XCTAssertEqual(model.pasteboard.string(forType: .string)?.contains("00:12:00:00"), true)
+        XCTAssertEqual(model.list.map(\.time), [0, 600, 720, 900])
+        model.pressEnded()
+        c.undo()
+
+        // A time typed for the playhead counts before the click, which can be on Add Chapter.
+        // Nothing moves away from the mouse until the click is done.
+        model.player.seek(to: 10)
+        model.timeline.zoom(to: 16, around: 0)
+        let shown = model.timeline
+        model.typedPlayhead = "11:40"
+        model.pressBegan(inTab: true)
+        XCTAssertEqual(model.player.clock.time, 700)
+        XCTAssertEqual(model.timeline, shown)
+        XCTAssertEqual(model.current, 0)
         model.add()
         model.pressEnded()
-        XCTAssertEqual(model.list.map(\.time), [0, 120, 300, 600, 900])
+        XCTAssertEqual(model.list.map(\.time), [0, 300, 600, 700, 900])
+        XCTAssertEqual(model.current, 3)
+        XCTAssertTrue(model.timeline.shows(700))
+    }
+
+    /// ⌘↩ and the menu bar's Start don't touch the field, and another tab takes it away.
+    func testATypedTimeCountsWhenTheDiscStartsOrTheTabGoes() throws {
+        struct Tabs: View {
+            @ObservedObject var coordinator: EncodeCoordinator
+            let model: ChaptersModel
+            var body: some View {
+                if coordinator.tab == .chapters { ChaptersWorkspace(model: model).environmentObject(coordinator) } else { Text("Disc") }
+            }
+        }
+        showsStills()
+        ChapterKeyListener.Listener.isMouseDown = { OffscreenWindow.isPressed }
+        for leave in [{ $0.start() }, { $0.tab = .disc }] as [(EncodeCoordinator) -> Void] {
+            let (c, model) = try coordinator(duration: 1200)
+            c.tab = .chapters
+            let window = OffscreenWindow(Tabs(coordinator: c, model: model))
+            defer { window.close() }
+            try type("12:00", over: "00:05:00:00", window)
+            leave(c)
+            window.waitUntil { model.list[1].time == 600 }
+            XCTAssertEqual(model.list.map(\.time), [0, 600, 720, 900])
+        }
+
+        // The Menu tab's times count then too.
+        var seconds = 5.0
+        let window = OffscreenWindow(TimeRow(title: "Starts at", seconds: Binding { seconds } set: { seconds = $0 }, duration: 600).padding(40))
+        defer { window.close() }
+        window.click(try XCTUnwrap(window.all(NSTextField.self).first { $0.view.isEditable }?.frame))
+        window.waitUntil { window.firstResponder is NSText }
+        (window.firstResponder as? NSText)?.selectAll(nil)
+        try window.type("1:30")
+        XCTAssertEqual(seconds, 5)
+        try coordinator().0.start()
+        window.waitUntil { seconds == 90 }
+        XCTAssertEqual(seconds, 90)
     }
 
     func testUndoDuringADrag() throws {
@@ -350,6 +414,34 @@ final class ChaptersEditorTests: XCTestCase {
         try window.type("2:00")
         try window.pressReturnInField()
         XCTAssertEqual(model.player.clock.time, 120)
+
+        // One on a chapter's picture goes there, and the typed time doesn't come back after it.
+        let third = try field("00:10:00:00", window)
+        try type("3:00", over: "00:02:00:00", window)
+        window.click(third.minX - 60, third.midY, held: 0.5)
+        window.waitUntil { !(window.firstResponder is NSText) }
+        window.spin(0.5)
+        XCTAssertEqual(model.player.clock.time, 600)
+    }
+
+    /// A button leaves the cursor in the name until the click is done.
+    func testANameStillBeingTypedDoesntOutliveItsList() throws {
+        showsStills()
+        let (c, model) = try coordinator(duration: 1200)
+        let window = window(c, model)
+        defer { window.close() }
+        let own = try field("00:05:00:00", window)
+        for replace in [model.followQueue, model.fillEvery] {
+            window.click(own.minX + 10, own.minY - 12)
+            window.waitUntil { window.firstResponder is NSText }
+            try window.type("Storm")
+            XCTAssertEqual(model.list.map(\.name), ["", "Storm", "", ""])
+            replace()
+            window.spin()
+            window.makeFirstResponder(nil)
+            window.spin(0.5)
+            XCTAssertEqual(model.list.map(\.name), ["", "", "", ""])
+        }
     }
 
     /// Start, the disc list and the other tabs don't leave a typed time behind.

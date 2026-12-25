@@ -60,7 +60,7 @@ struct ChaptersList: View {
 
     /// Seeing the scene helps name it.
     private func see(_ id: Int) {
-        if let i = model.index(of: id), i != model.current { model.go(to: i) }
+        if let i = model.index(of: id), i != model.current { model.player.seek(to: model.list[i].time) }
     }
 
     private func nameNext(after id: Int, _ proxy: ScrollViewProxy) {
@@ -90,6 +90,11 @@ private struct ChapterRow: View {
     @State private var isHovering = false
 
     private var spoken: String { chapter.name.isEmpty ? "chapter \(index + 1)" : chapter.name }
+
+    /// Does something to this chapter, wherever it is in the list by now.
+    private func act(_ action: (Int) -> Void) {
+        if let i = model.index(of: id) { action(i) }
+    }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -122,11 +127,13 @@ private struct ChapterRow: View {
                     .foregroundStyle(.secondary)
                     .frame(width: 68)
                     .disabled(!isEditable || index == 0)
+                    .overlay { if !isEditable || index == 0 { goes } }
                     .help(index == 0 ? "The first chapter always starts with the film" : "Click to type another time")
                     if chapter.frame != nil {
                         Image(systemName: "photo")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .onTapGesture(perform: go)
                             .help("You chose this chapter's menu picture")
                             .accessibilityLabel("Menu picture chosen")
                     }
@@ -145,7 +152,12 @@ private struct ChapterRow: View {
         )
         .contentShape(Rectangle())
         .onHover { isHovering = $0 }
-        .onDisappear { if timing == id { timing = nil } }
+        .onDisappear {
+            // Scrolled away, or another tab or disc: the typing ended there.
+            guard timing == id else { return }
+            timing = nil
+            model.typingEnded(byReturn: false)
+        }
         .contextMenu { if isEditable { menu } }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Chapter \(index + 1)")
@@ -153,12 +165,17 @@ private struct ChapterRow: View {
 
     private func go() {
         naming = nil
-        model.go(to: index)
+        act(model.go)
+    }
+
+    /// Over a field that can't be typed in, which would take the click.
+    private var goes: some View {
+        Color.clear.contentShape(Rectangle()).onTapGesture(perform: go).accessibilityHidden(true)
     }
 
     private var name: some View {
         TextField("Scene \(index + 1)", text: Binding(get: { chapter.name }, set: { new in
-            if new != chapter.name { model.rename(index, to: new) }
+            if new != chapter.name { act { model.rename($0, to: new) } }
         }))
         .textFieldStyle(.plain)
         .font(.body)
@@ -166,6 +183,7 @@ private struct ChapterRow: View {
         .onSubmit(onReturn)
         .onExitCommand { naming = nil }
         .disabled(!isEditable)
+        .overlay { if !isEditable { goes } }
         .lineLimit(1)
         .truncationMode(.tail)
         .padding(.horizontal, 5)
@@ -185,12 +203,12 @@ private struct ChapterRow: View {
 
     private var actions: some View {
         HStack(spacing: 2) {
-            Button { model.setPicture(index, to: model.player.now) } label: {
+            Button { act { model.setPicture($0, to: model.player.now) } } label: {
                 Image(systemName: "camera").frame(width: 24, height: 24).contentShape(Rectangle())
             }
             .help("Use the frame in the player as this chapter's menu picture")
             .accessibilityLabel("Use Current Frame for \(spoken)")
-            Button { model.delete(index) } label: {
+            Button { act(model.delete) } label: {
                 Image(systemName: "trash").frame(width: 24, height: 24).contentShape(Rectangle())
             }
             .disabled(!canDelete)
@@ -205,11 +223,11 @@ private struct ChapterRow: View {
 
     @ViewBuilder
     private var menu: some View {
-        Button("Use Current Frame as Picture") { model.setPicture(index, to: model.player.now) }
-        Button("Use Automatic Picture") { model.setPicture(index, to: nil) }
+        Button("Use Current Frame as Picture") { act { model.setPicture($0, to: model.player.now) } }
+        Button("Use Automatic Picture") { act { model.setPicture($0, to: nil) } }
             .disabled(chapter.frame == nil)
         Divider()
-        Button("Delete Chapter") { model.delete(index) }
+        Button("Delete Chapter") { act(model.delete) }
             .disabled(!canDelete)
     }
 }
@@ -232,8 +250,8 @@ struct TimecodeField: View {
 
     var body: some View {
         TextField("", text: Binding(get: { draft ?? time }, set: { new in
-            guard isFocused else { return }
-            // A field that gets the cursor sets its text once, before any typing.
+            // The field also sets its text when it gets the cursor and when it loses it.
+            guard isFocused, new != draft else { return }
             onDraft(new == (draft == nil ? time : untouched) ? nil : new)
             draft = new
         }))
