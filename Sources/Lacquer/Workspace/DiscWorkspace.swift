@@ -52,7 +52,8 @@ struct DiscWorkspace: View {
 
 /// Takes the keyboard from the disc list when the tab is clicked. Little in
 /// a tab takes it by itself, and in the list Delete removes the whole disc.
-private struct TabKeyboard: NSViewRepresentable {
+/// It has no use for a key, so a tab with its own keys takes over from it.
+struct TabKeyboard: NSViewRepresentable {
     final class Holder: NSView {
         private var monitor: Any?
 

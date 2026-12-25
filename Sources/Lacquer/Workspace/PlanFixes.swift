@@ -77,6 +77,8 @@ enum PlanFix: Equatable, Identifiable {
         return candidates.filter { fix in
             var job = job, settings = settings
             fix.apply(to: &job, &settings)
+            // A real disc also misses its unplugged extras. The switch isn't to blame.
+            if fix == .useBDMVFolder { job.offlineExtras = [] }
             let after = EncodePlan.make(EncodeRequest(job: job, settings: settings), capabilities: capabilities).warnings
             return !after.contains(warning)
                 && !after.contains { $0.level >= warning.level && !before.contains($0) }

@@ -517,8 +517,10 @@ struct MediaInfo: Equatable, Sendable {
     var isUntaggedHD: Bool {
         guard colorSpace.isEmpty || colorSpace == "unknown", !isHDR else { return false }
         let isRGB = ["rgb", "bgr", "gbr", "argb", "abgr", "0rgb", "0bgr", "pal8"].contains { pixelFormat.hasPrefix($0) }
-        return !isRGB && (height >= 720 || width >= 1280)
+        return !isRGB && Self.isHD(width: width, height: height)
     }
+
+    static func isHD(width: Int, height: Int) -> Bool { height >= 720 || width >= 1280 }
 
     /// Standard-definition matrices that need converting to BT.709.
     var usesBT601Matrix: Bool {
@@ -665,6 +667,10 @@ struct EncodeJob: Identifiable, Equatable, Sendable {
         self.audioSource = AudioStreamPicker.bestSource(for: mediaInfo)
     }
 
+    /// Whether a disc that has started has its extras on it: only a menu
+    /// can reach them, and M2TS output has room for the film alone.
+    var startedWithExtras: Bool { !extras.isEmpty && menu != nil && startedOutputMode != .m2tsOnly }
+
     /// The chapters the disc gets: its own, or the ones the setting for
     /// every disc makes. Names from menus saved by older versions are filled in.
     func resolvedChapters(with settings: EncodeSettings) -> [DiscChapter] {
@@ -720,16 +726,20 @@ struct SavedJob: Codable, Equatable {
         subtitleLanguageCode = job.subtitleLanguageCode
         menu = job.menu
         chapters = job.chapters
-        var all = job.extras.map(SavedExtra.init)
-        for extra in job.offlineExtras { all.insert(extra.saved, at: min(extra.place, all.count)) }
+        let all = (0...job.extras.count).flatMap { place in
+            job.offlineExtras.filter { $0.place(in: job.extras) == place }.map(\.saved)
+                + job.extras.dropFirst(place).prefix(1).map(SavedExtra.init)
+        }
         extras = all.isEmpty ? nil : all
         errorMessage = status == .failed ? job.errorMessage : nil
     }
 
     /// Puts the saved choices back on a freshly probed job. A saved audio
     /// choice the new probe doesn't offer (the master was re-exported with
-    /// other tracks) falls back to the best guess; a missing subtitle file
-    /// is dropped. Extras need probing first, so the coordinator adds them.
+    /// other tracks) falls back to the best guess. A missing subtitle file is
+    /// dropped, but one on a drive that isn't connected stays: the disc
+    /// won't start without it. Extras need probing first, so the coordinator
+    /// adds them.
     func apply(to job: inout EncodeJob, fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) {
         job.standardOverride = standardOverride
         if job.mediaInfo.audioOptions.contains(where: { $0.source == audioSource }) {
@@ -737,8 +747,9 @@ struct SavedJob: Codable, Equatable {
         } else {
             job.audioSource = AudioStreamPicker.bestSource(for: job.mediaInfo)
         }
-        if let subtitlePath, fileExists(subtitlePath) {
-            job.subtitleURL = URL(fileURLWithPath: subtitlePath)
+        if let url = subtitlePath.map({ URL(fileURLWithPath: $0) }),
+           fileExists(url.path) || EncodeCoordinator.isOnDisconnectedVolume(url) {
+            job.subtitleURL = url
         }
         job.subtitleLanguageCode = subtitleLanguageCode
         job.menu = menu

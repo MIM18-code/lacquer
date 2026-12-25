@@ -154,12 +154,12 @@ private struct ChapterRow: View {
 
     private var actions: some View {
         HStack(spacing: 2) {
-            Button { model.setPicture(index) } label: {
+            Button { model.setPicture(model.clicked(index)) } label: {
                 Image(systemName: "camera").frame(width: 24, height: 24).contentShape(Rectangle())
             }
             .help("Use the frame in the player as this chapter's menu picture")
             .accessibilityLabel("Use Current Frame for \(spoken)")
-            Button { model.delete(index) } label: {
+            Button { model.delete(model.clicked(index)) } label: {
                 Image(systemName: "trash").frame(width: 24, height: 24).contentShape(Rectangle())
             }
             .disabled(!canDelete)

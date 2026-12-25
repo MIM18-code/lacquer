@@ -113,6 +113,26 @@ final class DiscListKeysTests: XCTestCase {
         XCTAssertEqual(names(c), ["One", "Three"])
     }
 
+    /// The way in from the Disc tab's Edit… button.
+    func testTheChaptersGetTheKeysAfterAClickInAnotherTab() throws {
+        let (c, window) = try open(.disc)
+        try clickDisc(1, c, window)
+        window.click(760, 790)
+        XCTAssertFalse(window.firstResponder is NSTableView)
+        show(.chapters, c, window)
+        window.press("\u{F701}", code: 125)
+        window.pressDelete()
+        XCTAssertEqual(chapters(c), [0])
+        // The same view can get the keyboard back on the next disc.
+        c.selectedJobID = c.jobs[2].id
+        window.spin(1)
+        window.makeFirstResponder(try XCTUnwrap(window.all(TabKeyboard.Holder.self).first?.view))
+        window.press("\u{F701}", code: 125)
+        window.pressDelete()
+        XCTAssertEqual(chapters(c), [0])
+        XCTAssertEqual(names(c), ["One", "Two", "Three"])
+    }
+
     func testDeleteInANameStaysInTheName() throws {
         let (c, window) = try open(.disc)
         try clickDisc(0, c, window)

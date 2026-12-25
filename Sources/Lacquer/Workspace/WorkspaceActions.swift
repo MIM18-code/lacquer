@@ -32,6 +32,10 @@ extension EncodeCoordinator {
     func addSubtitles(_ url: URL, to jobID: UUID) {
         do {
             _ = try SubtitlePrep.read(url)
+            // It may have started while the panel was open.
+            if let job = jobs.first(where: { $0.id == jobID }), !job.status.isEditable {
+                return show(error: "\(job.name) has started, so they were left off.", title: "Those subtitles weren't added")
+            }
             setSubtitle(url, for: jobID)
         } catch {
             show(error: error.localizedDescription, title: "Those subtitles weren't added")

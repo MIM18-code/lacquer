@@ -55,7 +55,7 @@ Branch `feature/menu-studio`. A new window, a menu studio, a chapter editor and 
 - **Menu studio:** three more styles (Marquee, Sidebar, Poster), fonts, colors, title art, dragging with snapping inside the title-safe area, button wording, six other languages, saved designs, and Try It with an on-screen remote that follows the same navigation the disc gets.
 - **Menus on disc:** moving backgrounds with a dissolve at the loop point, menu music, extras pages, and extras that come back to the page they were started from.
 - **Chapters:** marks made while the film plays, names, a menu frame for each, and import from pasted times, Resolve EDL, Premiere CSV or the file's own chapters.
-- **Extras that aren't ready:** one on a drive that isn't connected stays with its disc, with a warning, and comes back when Lacquer is opened with the drive connected. The queue waits for extras that are still being read.
+- **Files that aren't there yet:** an extra on a drive that isn't connected stays with its disc, with a warning, and comes back when it's added again or Lacquer is opened with the drive connected. Subtitles on such a drive stay too, and the disc won't start without them. The queue waits for extras that are still being read.
 - **CLI:** `--extra`, `--menu-template`, `--chapters-file`.
 
 **Bugs found on the way and fixed**
@@ -65,6 +65,7 @@ Branch `feature/menu-studio`. A new window, a menu studio, a chapter editor and 
 - Menu stills taken from untagged HD masters were read as BT.601 and came out with shifted reds and greens.
 - Sound that leads the picture came out late when a track the disc doesn't use starts even earlier, because ffmpeg counts time from the earliest stream in the file.
 - The player's own title search started the film at the scene picked last, and sent an extra back to the button that had played it last. Titles now clear what a button asked for.
+- tsMuxeR stopped at the first thing in an .srt it didn't expect, after the encode, and the rest of the subtitles were missing. Lacquer now reads .srt and .vtt itself, writes a plain .srt for tsMuxeR, and refuses a time it can't read when the file is added.
 - A menu the writer couldn't write was only refused after the encode. The menu check now rehearses all of it, graphics, background and sound, before the film starts.
 
 **Not verified**

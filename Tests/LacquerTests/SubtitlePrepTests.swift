@@ -87,6 +87,38 @@ final class SubtitlePrepTests: XCTestCase {
         XCTAssertTrue(SubtitlePrep.srt(cues).hasPrefix("1\n00:00:01,000 --> 00:00:02,000\nOne\n\n2\n00:00:03,500 --> 00:00:04,000\n1984\n\n3\n"))
     }
 
+    func testABlankLineAfterEveryLine() {
+        let lines = ["1", "00:00:01,000 --> 00:00:02,000", "One", "1984", "", "2", "00:00:03,000 --> 00:00:04,000", "Two", ""]
+        let expected = [["One", "1984"], ["Two"]]
+        // The second is a Windows file whose line ends were converted twice.
+        for end in ["\n\n", "\r\r\n", "\r\n\r\n"] {
+            XCTAssertEqual(SubtitlePrep.cues(in: lines.joined(separator: end)).map(\.text), expected, end.debugDescription)
+        }
+    }
+
+    func testCuesComeOutInTheOrderTheyShow() {
+        let srt = "1\n00:00:05,000 --> 00:00:06,000\nSecond\n\n2\n00:00:01,000 --> 00:00:02,000\nFirst\n"
+        XCTAssertEqual(SubtitlePrep.cues(in: srt).map(\.text), [["First"], ["Second"]])
+    }
+
+    func testMistypedTimes() throws {
+        func file(_ timing: String) -> String { "1\n00:00:01,000 --> 00:00:02,000\nOne --> two\n\n2\n\(timing)\nTwo\n" }
+        for timing in ["00:00:03:500 --> 00:00:04,000", "00:00:03, 500 --> 00:00:04 ,000", "00:03.500 --> 00:04"] {
+            XCTAssertNil(SubtitlePrep.badTiming(in: file(timing)), timing)
+            XCTAssertEqual(SubtitlePrep.cues(in: file(timing)).last, Cue(start: 3500, end: 4000, text: ["Two"]), timing)
+        }
+        for timing in ["00:00:03:12 --> 00:00:04:00", "00:00:O3,500 --> 00:00:04,000", "--> 00:00:04,000"] {
+            XCTAssertEqual(SubtitlePrep.badTiming(in: file(timing))?.line, 6, timing)
+        }
+        let srt = FileManager.default.temporaryDirectory.appendingPathComponent("lacquer-\(UUID().uuidString).srt")
+        defer { try? FileManager.default.removeItem(at: srt) }
+        try Data(file("00:00:03:12 --> 00:00:04:00").utf8).write(to: srt)
+        XCTAssertThrowsError(try SubtitlePrep.read(srt)) {
+            XCTAssertTrue($0.localizedDescription.hasPrefix("Line 6 of “\(srt.lastPathComponent)” has a time Lacquer can't read: 00:00:03:12"),
+                          $0.localizedDescription)
+        }
+    }
+
     func testACueWithNothingToShowIsLeftOut() {
         let srt = "1\n00:00:01,000 --> 00:00:02,000\n\n2\n00:00:03,000 --> 00:00:03,000\nNo time\n\n3\n00:00:05,000 --> 00:00:06,000\nThree\n"
         XCTAssertEqual(SubtitlePrep.cues(in: srt).map(\.text), [["Three"]])

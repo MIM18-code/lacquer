@@ -189,7 +189,7 @@ private struct RunningView: View {
         ["Check the film"] + (hasExtras ? [extrasTitle] : []) + ["Encode video", "Encode audio", "Author the disc"]
     }
 
-    private var hasExtras: Bool { !job.extras.isEmpty && job.menu != nil && job.startedOutputMode != .m2tsOnly }
+    private var hasExtras: Bool { job.startedWithExtras }
 
     private var extrasTitle: String {
         if case .encodingExtra(let n, let count) = job.stage, count > 1 { return "Encode extra \(n) of \(count)" }
@@ -506,7 +506,7 @@ private struct ThisDiscPanel: View {
         } else {
             HStack(spacing: 8) {
                 let total = job.extras.map(\.mediaInfo.duration).reduce(0, +)
-                value(mode == .m2tsOnly ? leftOff
+                value(mode == .m2tsOnly ? leftOff : !editable && !job.startedWithExtras ? "Left off, with no menu to open them"
                       : "\(job.extras.count == 1 ? "1 extra" : "\(job.extras.count) extras"), \(formatDuration(total))")
                 jump(editable ? "Edit…" : "Show", to: .extras, help: "Go to the Extras tab")
             }

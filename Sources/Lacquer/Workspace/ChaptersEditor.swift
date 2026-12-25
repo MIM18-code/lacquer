@@ -142,8 +142,8 @@ struct ChaptersWorkspace: View {
         guard isEditable else {
             return "This disc has started, so its chapters can't change."
         }
-        return model.isFollowing ? "From the Every Disc setting: \(model.queueSetting). Any change here is for this disc only."
-                                 : "For this disc only. The Every Disc setting is \(model.queueSetting)."
+        return model.isFollowing ? "From the Every Disc setting: \(model.queueSetting). Changes here are for this disc."
+                                 : "For this disc only."
     }
 
     // MARK: - Player
@@ -292,7 +292,7 @@ private struct TransportBar: View {
     let add: () -> Void
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             HStack(spacing: 0) {
                 button("backward.end.fill", "Previous Chapter", "Previous chapter (↑)") { model.goToPrevious() }
                 button("backward.frame.fill", "Back One Frame", "Back one frame (←, or ⇧← for a second)") { player.step(-1) }
@@ -309,10 +309,14 @@ private struct TransportBar: View {
                     .accessibilityLabel("Speed \(Int(player.rate)) times")
             }
             Spacer(minLength: 0)
-            Button("Add Chapter", action: add)
-                .buttonStyle(PrimaryButtonStyle())
-                .disabled(!isEditable)
-                .help("Add a chapter at the playhead (M)")
+            ViewThatFits(in: .horizontal) {
+                Button("Add Chapter", action: add).fixedSize()
+                Button("Add", action: add).fixedSize().accessibilityLabel("Add Chapter")
+            }
+            .layoutPriority(1)
+            .buttonStyle(PrimaryButtonStyle())
+            .disabled(!isEditable)
+            .help("Add a chapter at the playhead (M)")
         }
         .padding(.leading, 16)
         .padding(.trailing, 10)
@@ -322,7 +326,7 @@ private struct TransportBar: View {
     private func button(_ symbol: String, _ title: String, _ help: String, size: CGFloat = 13,
                         action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: size)).frame(width: 30, height: 30).contentShape(Rectangle())
+            Image(systemName: symbol).font(.system(size: size)).frame(width: 28, height: 30).contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
         .foregroundStyle(.primary)

@@ -206,7 +206,7 @@ final class DiscRunTests: XCTestCase {
         let second = try open()
         await second.restoreQueue()
         XCTAssertEqual(second.jobs[0].extras.map(\.name), ["Interview"])
-        XCTAssertEqual(second.errorTitle, "Some extras weren't restored")
+        XCTAssertEqual(second.errorTitle, "Some files weren't restored")
         XCTAssertEqual(second.errorMessage?.contains("Connect the drive"), true, second.errorMessage ?? "")
         let warning = try XCTUnwrap(second.plan(for: second.jobs[0]).warnings.first { $0.short == "Extras not connected" })
         XCTAssertEqual(warning.level, .caution)
@@ -219,6 +219,104 @@ final class DiscRunTests: XCTestCase {
         XCTAssertEqual(SavedJob(second.jobs[0])?.extras?.map(\.name), ["Interview"])
         second.undo()
         XCTAssertEqual(SavedJob(second.jobs[0])?.extras?.map(\.name), ["Festival teaser", "Interview", "Reel"])
+
+        // One that goes around them doesn't change their order.
+        let id = second.jobs[0].id
+        await second.addExtras([dir.appendingPathComponent("New.mov")], to: id)
+        second.setExtras(second.jobs[0].extras.filter { $0.name != "Interview" }, for: id)
+        XCTAssertEqual(SavedJob(second.jobs[0])?.extras?.map(\.name), ["Festival teaser", "Reel", "New"])
+        second.undo()
+
+        // Added by hand once the drive is back, one is on the disc once, as it was.
+        await second.addExtras([URL(fileURLWithPath: "\(away)/Reel.mov"), URL(fileURLWithPath: "\(away)/Teaser.mov")], to: id)
+        XCTAssertEqual(second.jobs[0].extras.map(\.name), ["Festival teaser", "Interview", "Reel", "New"])
+        XCTAssertEqual(second.jobs[0].offlineExtras, [])
+        XCTAssertEqual(SavedJob(second.jobs[0])?.extras?.count, 4)
+        XCTAssertFalse(second.plan(for: second.jobs[0]).warnings.contains { $0.short.contains("not connected") })
+    }
+
+    /// Dropped without a word, they'd be missed on the finished disc.
+    func testSubtitlesOnAnUnpluggedDriveStayWithTheDisc() async throws {
+        let queue = dir.appendingPathComponent("queue.json")
+        var here = film("Here.mov"), gone = film("Gone.mov")
+        for job in [here, gone] { try Data().write(to: job.inputURL) }
+        let away = URL(fileURLWithPath: "/Volumes/lacquer-test-\(UUID().uuidString)/Here.srt")
+        here.subtitleURL = away
+        gone.subtitleURL = dir.appendingPathComponent("Gone.srt")
+        try JSONEncoder().encode([SavedJob(here), SavedJob(gone)]).write(to: queue)
+
+        let suite = "lacquer.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        let c = EncodeCoordinator(defaults: defaults, queueFile: queue, discoversTools: false)
+        c.tools = try tools(ffprobe: json(60))
+        await c.restoreQueue()
+        XCTAssertEqual(c.jobs.map(\.subtitleURL), [away, nil])
+        XCTAssertEqual(c.errorMessage, "This subtitle file couldn't be found and was taken off its disc: Gone.srt (on Gone.mov).\n\n"
+                       + "This subtitle file is on a drive that isn't connected: Here.srt (on Here.mov). Connect the drive before you press Start.")
+        let saved = try JSONDecoder().decode([SavedJob].self, from: Data(contentsOf: queue))
+        XCTAssertEqual(saved.map(\.subtitlePath), [away.path, nil])
+    }
+
+    /// A master whose drive is back, with an extra that takes a while to read.
+    func testQuittingWhileAReturningMasterIsReadKeepsItsSetup() async throws {
+        let queue = dir.appendingPathComponent("queue.json")
+        var job = film()
+        job.menu = MenuTemplate()
+        job.extras = [DiscExtra(url: dir.appendingPathComponent("Trailer.mov"), mediaInfo: job.mediaInfo)]
+        let away = "/Volumes/lacquer-test-\(UUID().uuidString)/Night Ferry.mov"
+        var entry = try XCTUnwrap(SavedJob(job))
+        entry.inputPath = away
+        try JSONEncoder().encode([entry]).write(to: queue)
+        let suite = "lacquer.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        let c = EncodeCoordinator(defaults: defaults, queueFile: queue, discoversTools: false)
+        let reading = dir.appendingPathComponent("reading")
+        c.tools = try tools(ffprobe: "for f; do :; done\ncase \"$f\" in *Trailer*) touch '\(reading.path)'; sleep 2 ;; esac\n\(json(60))")
+        await c.restoreQueue()
+        XCTAssertTrue(c.jobs.isEmpty)
+
+        let adding = Task { await c.loadInputs([URL(fileURLWithPath: away)]) }
+        try await wait("The extra is being read") { FileManager.default.fileExists(atPath: reading.path) }
+        XCTAssertTrue(c.jobs.isEmpty)
+        c.saveQueueNow()
+        XCTAssertEqual(try JSONDecoder().decode([SavedJob].self, from: Data(contentsOf: queue)), [entry])
+        await adding.value
+        XCTAssertEqual(c.jobs.map(\.extras.count), [1])
+        c.saveQueueNow()
+        XCTAssertEqual(try JSONDecoder().decode([SavedJob].self, from: Data(contentsOf: queue)).count, 1)
+    }
+
+    /// The queue runs on behind an open panel.
+    func testFilesChosenForADiscThatHasStartedAreRefusedByName() async throws {
+        let c = try coordinator()
+        c.tools = try tools(ffprobe: json(60))
+        var job = film()
+        job.status = .running
+        c.jobs = [job]
+        await c.addExtras([dir.appendingPathComponent("Trailer.mov")], to: job.id)
+        XCTAssertEqual(c.errorTitle, "This extra wasn't added")
+        XCTAssertEqual(c.errorMessage, "Trailer.mov came too late: Night Ferry has started.")
+        let srt = dir.appendingPathComponent("Night Ferry.srt")
+        try Data("1\n00:00:01,000 --> 00:00:02,000\nOne\n".utf8).write(to: srt)
+        c.addSubtitles(srt, to: job.id)
+        XCTAssertEqual(c.errorTitle, "Those subtitles weren't added")
+        XCTAssertNil(c.jobs[0].subtitleURL)
+    }
+
+    /// Trying the switch on a disc that also misses an extra.
+    func testTheWayOutOfM2TSIsOfferedWithAnExtraUnplugged() throws {
+        let c = try coordinator()
+        var job = film()
+        job.menu = MenuTemplate()
+        job.extras = [DiscExtra(url: dir.appendingPathComponent("Trailer.mov"), mediaInfo: job.mediaInfo)]
+        job.offlineExtras = [OfflineExtra(saved: SavedExtra(job.extras[0]), after: [])]
+        var settings = c.settings
+        settings.outputMode = .m2tsOnly
+        let plan = EncodePlan.make(EncodeRequest(job: job, settings: settings), capabilities: .none)
+        let warning = try XCTUnwrap(plan.warnings.first { $0.short == "Extras left off" })
+        XCTAssertTrue(PlanFix.fixes(for: warning, job: job, settings: settings, capabilities: .none).contains(.useBDMVFolder))
     }
 
     // MARK: Chapters after a start
@@ -263,5 +361,14 @@ final class DiscRunTests: XCTestCase {
         c.requestRemove(c.jobs[0])
         XCTAssertEqual(asked, changes.count, "Nothing to lose, so nothing asked")
         XCTAssertTrue(c.jobs.isEmpty)
+
+        // One that's encoding has to be stopped first.
+        var running = film()
+        running.menu = MenuTemplate()
+        running.status = .running
+        c.jobs = [running]
+        c.requestRemove(running)
+        XCTAssertEqual(asked, changes.count)
+        XCTAssertEqual(c.jobs.count, 1)
     }
 }

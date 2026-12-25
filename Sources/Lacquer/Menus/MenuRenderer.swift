@@ -102,15 +102,24 @@ actor FrameStore {
         return found
     }
 
-    /// HD with no colour tags is BT.709, but ffmpeg reads it as BT.601.
+    /// `MediaInfo.isUntaggedHD` for a file nobody has probed.
     private func isUntaggedHD(_ film: URL) async -> Bool {
         if let hit = assumesHD[film] { return hit }
         guard let line = await banner(of: film)?.split(separator: "\n").first(where: { $0.contains("Video:") }) else { return false }
-        let tagged = line.range(of: #"bt709|bt2020|smpte170m|bt470bg|smpte240m|gbr"#, options: .regularExpression) != nil
-        let size = line.range(of: #"\d{3,5}x\d{3,5}"#, options: .regularExpression).map { line[$0].split(separator: "x") }
-        let result = !tagged && (size?.last.flatMap { Int($0) } ?? 0) >= 720
+        let result = Self.isUntaggedHD(description: String(line))
         assumesHD[film] = result
         return result
+    }
+
+    /// ffmpeg names the matrix, primaries and transfer with slashes, or one
+    /// name when they're the same. Only the matrix counts here.
+    nonisolated static func isUntaggedHD(description line: String) -> Bool {
+        let matrix = line.range(of: #"[\w-]+(?=/[\w-]+/[\w-]+)"#, options: .regularExpression).map { String(line[$0]) } ?? line
+        guard matrix.range(of: #"bt709|bt2020|smpte170m|bt470bg|smpte240m|fcc|ycgco"#, options: .regularExpression) == nil,
+              line.range(of: #"smpte2084|arib-std-b67|rgb|bgr|gbr|pal8"#, options: .regularExpression) == nil,
+              let size = line.range(of: #"\d{3,5}x\d{3,5}"#, options: .regularExpression) else { return false }
+        let sides = line[size].split(separator: "x").compactMap { Int($0) }
+        return MediaInfo.isHD(width: sides[0], height: sides[1])
     }
 
     /// What `ffmpeg -i` says about a file. It exits 1 without an output.

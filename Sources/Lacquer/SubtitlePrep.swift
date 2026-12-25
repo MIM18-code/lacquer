@@ -26,7 +26,8 @@ enum SubtitlePrep {
     }
 
     private static let timing: NSRegularExpression = {
-        let time = #"(?:(\d+):)?(\d{1,2}):(\d{1,2})(?:[.,](\d{1,3}))?"#
+        // A colon before the milliseconds is a slip. With two digits after it, it's a frame count.
+        let time = #"(?:(\d+):)?(\d{1,2}):(\d{1,2})(?:\s*(?:[.,]\s*|:\s*(?=\d{3}))(\d{1,3}))?"#
         return try! NSRegularExpression(pattern: #"^\s*"# + time + #"\s*-->\s*"# + time)
     }()
 
@@ -47,25 +48,42 @@ enum SubtitlePrep {
     /// lines inside a cue, old Mac line ends and WebVTT's extras. A cue with
     /// no words, or no time on screen, is left out.
     static func cues(in text: String) -> [Cue] {
-        let lines = text.replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-            .components(separatedBy: "\n")
+        let lines = lines(of: text)
         func isBlank(_ line: String) -> Bool { line.allSatisfy(\.isWhitespace) }
+        func isNumber(_ line: String?) -> Bool { line.flatMap { Int($0.trimmingCharacters(in: .whitespaces)) } != nil }
         // In WebVTT a blank line always ends the cue: notes and styles follow.
         let isWebVTT = lines.first?.hasPrefix("WEBVTT") ?? false
         let starts = lines.indices.filter { times(in: lines[$0]) != nil }
-        return starts.enumerated().compactMap { n, at in
+        let isNumbered = isNumber(lines[..<(starts.first ?? 0)].last { !isBlank($0) })
+        let cues: [Cue] = starts.enumerated().compactMap { n, at in
             guard let (start, end) = times(in: lines[at]) else { return nil }
             var body = Array(lines[(at + 1)..<(n + 1 < starts.count ? starts[n + 1] : lines.count)])
             if isWebVTT {
                 body = Array(body.prefix { !isBlank($0) })
-            } else if n + 1 < starts.count, let last = body.last, Int(last.trimmingCharacters(in: .whitespaces)) != nil {
-                body.removeLast()  // the next cue's number
+            } else if n + 1 < starts.count {
+                // Some files have a blank line after every line.
+                while isNumbered, let last = body.last, isBlank(last) { body.removeLast() }
+                if isNumber(body.last) { body.removeLast() }  // the next cue's number
             }
             body = body.map { plain($0, isWebVTT: isWebVTT) }
             body.removeAll(where: isBlank)
             return body.isEmpty || end <= start ? nil : Cue(start: start, end: end, text: body)
         }
+        return cues.sorted { $0.start < $1.start }
+    }
+
+    private static func lines(of text: String) -> [String] {
+        // Three characters for one line end: a Windows file converted twice.
+        ["\r\r\n", "\r\n", "\r"].reduce(text) { $0.replacingOccurrences(of: $1, with: "\n", options: .literal) }
+            .components(separatedBy: "\n")
+    }
+
+    /// The first line that is meant as a cue's times and can't be read as
+    /// them. Its words would end up in the cue before it.
+    static func badTiming(in text: String) -> (line: Int, text: String)? {
+        lines(of: text).enumerated().first { _, line in
+            line.range(of: #"\d:\d.*-->|-->.*\d:\d"#, options: .regularExpression) != nil && times(in: line) == nil
+        }.map { ($0.offset + 1, $0.element.trimmingCharacters(in: .whitespaces)) }
     }
 
     /// A line without the marks tsMuxeR would put on screen as they're
@@ -96,6 +114,10 @@ enum SubtitlePrep {
     static func read(_ file: URL) throws -> [Cue] {
         guard let text = utf8Text(from: try Data(contentsOf: file)) else {
             throw EncodePipeline.PipelineError.preflight("“\(file.lastPathComponent)” can't be read as text.")
+        }
+        if let bad = badTiming(in: text) {
+            throw EncodePipeline.PipelineError.preflight(
+                "Line \(bad.line) of “\(file.lastPathComponent)” has a time Lacquer can't read: \(bad.text). Times look like 00:01:02,500 --> 00:01:04,000.")
         }
         let cues = cues(in: text)
         guard !cues.isEmpty else {

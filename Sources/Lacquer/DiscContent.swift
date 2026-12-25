@@ -119,9 +119,16 @@ struct SavedExtra: Codable, Equatable, Sendable {
 /// An extra on a drive that wasn't connected when the disc came back. It
 /// isn't on the disc, but it's saved with it until the drive returns.
 struct OfflineExtra: Equatable, Sendable {
-    /// Its place among all of the disc's extras.
-    var place: Int
     var saved: SavedExtra
+    /// The disc's extras that come before it.
+    var after: [DiscExtra.ID]
+
+    var url: URL { URL(fileURLWithPath: saved.path) }
+
+    /// Where it goes in `extras`, which may have been reordered or lost some.
+    func place(in extras: [DiscExtra]) -> Int {
+        (extras.lastIndex { after.contains($0.id) } ?? -1) + 1
+    }
 }
 
 /// Everything a menu is laid out from besides its design.

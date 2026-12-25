@@ -588,4 +588,19 @@ final class MenuTests: XCTestCase {
             }
         }
     }
+
+    /// The stills have to read a film's colours the way the encode does.
+    func testUntaggedHDInFFmpegsWords() {
+        func untagged(_ format: String, _ size: String = "1920x1080") -> Bool {
+            FrameStore.isUntaggedHD(description: "Stream #0:0[0x1](und): Video: h264 (High) (avc1 / 0x31637661), \(format), \(size) [SAR 1:1 DAR 16:9], 39 kb/s, 25 fps")
+        }
+        XCTAssertTrue(untagged("yuv420p(progressive)"))
+        XCTAssertTrue(untagged("yuv420p(progressive)", "1280x536"))
+        XCTAssertTrue(untagged("yuv420p(tv, unknown/bt709/bt709, progressive)"))
+        XCTAssertFalse(untagged("yuv420p(progressive)", "720x576"))
+        XCTAssertFalse(untagged("yuv420p(tv, bt709/unknown/unknown, progressive)"))
+        XCTAssertFalse(untagged("yuv420p(tv, bt709, progressive)"))
+        XCTAssertFalse(untagged("yuv420p10le(tv, unknown/bt2020/smpte2084, progressive)"))
+        XCTAssertFalse(untagged("rgb24(progressive)"))
+    }
 }

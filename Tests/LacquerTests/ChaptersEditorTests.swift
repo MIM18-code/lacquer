@@ -149,6 +149,21 @@ final class ChaptersEditorTests: XCTestCase {
         XCTAssertNil(c.jobs[0].chapters)
     }
 
+    /// The click that ends typing a time lands on a row's button after the
+    /// rows have a new order.
+    func testAClickAfterATypedTimeIsForTheRowItWasOn() throws {
+        let (_, model) = try coordinator(duration: 1200)
+        XCTAssertEqual(model.list.map(\.time), [0, 300, 600, 900])
+        XCTAssertEqual(model.clicked(2), 2)
+        model.setTime(1, to: "12:00")
+        XCTAssertEqual(model.list.map(\.time), [0, 600, 720, 900])
+        XCTAssertEqual((0..<4).map(model.clicked), [0, 2, 1, 3])
+        model.delete(model.clicked(2))
+        XCTAssertEqual(model.list.map(\.time), [0, 720, 900])
+        RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+        XCTAssertEqual(model.clicked(2), 2)
+    }
+
     func testTypingANameUndoesAsOneStep() throws {
         let (c, model) = try coordinator()
         for name in ["S", "St", "Storm"] { model.rename(1, to: name) }
@@ -401,6 +416,30 @@ final class ChaptersEditorTests: XCTestCase {
         try window.type("5:00")
         try window.pressReturnInField()
         XCTAssertEqual(model.player.clock.time, 300, accuracy: 2)
+    }
+
+    func testATypedTimeStaysOffAChapterThatTookTheRow() throws {
+        showsStills()
+        let (c, model) = try coordinator()
+        let window = window(c, model)
+        defer { window.close() }
+        let row = try XCTUnwrap(window.all(NSTextField.self).first { $0.view.stringValue == "00:05:00:00" }?.frame)
+        func typeATime() throws {
+            window.click(row)
+            window.waitUntil { window.firstResponder is NSText }
+            (window.firstResponder as? NSText)?.selectAll(nil)
+            try window.type("6:00")
+        }
+        try typeATime()
+        model.player.seek(to: 100)
+        model.add()
+        window.spin()
+        try window.pressReturnInField()
+        XCTAssertEqual(model.list.map(\.time), [0, 100, 300])
+        // With the row left alone the time counts.
+        try typeATime()
+        try window.pressReturnInField()
+        XCTAssertEqual(model.list.map(\.time), [0, 300, 360])
     }
 
     func testAMessageLeavesTheListAsWideAsItWas() throws {

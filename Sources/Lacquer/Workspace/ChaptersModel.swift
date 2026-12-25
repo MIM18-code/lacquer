@@ -32,6 +32,8 @@ final class ChaptersModel: ObservableObject {
 
     private var clockWatch: AnyCancellable?
     private var noticeTimer: Task<Void, Never>?
+    /// The old place of each chapter, when typing a time last moved one.
+    private var reordered: (order: [Int], at: Date)?
 
     init(job: EncodeJob, coordinator: EncodeCoordinator) {
         jobID = job.id
@@ -112,6 +114,13 @@ final class ChaptersModel: ObservableObject {
         }
     }
 
+    /// The chapter a click on a row's button is meant for. The click that
+    /// ends typing a time can put the rows in a new order under the pointer.
+    func clicked(_ row: Int) -> Int {
+        guard let reordered, reordered.at.timeIntervalSinceNow > -0.5 else { return row }
+        return reordered.order.firstIndex(of: row) ?? row
+    }
+
     func delete(_ index: Int) {
         guard marks.canDelete(index, in: saved) else {
             if isEditable, saved.indices.contains(index) { say(ChapterMarks.Problem.firstStays.localizedDescription, isProblem: true) }
@@ -134,6 +143,9 @@ final class ChaptersModel: ObservableObject {
             guard let frame = timecode.typedFrame(text) else { throw ChapterMarks.Problem.notATime(text) }
             let result = try marks.setting(index, toFrame: frame, in: saved)
             guard result.list != saved else { return }
+            var order = Array(saved.indices)
+            order.insert(order.remove(at: index), at: result.index)
+            reordered = (order, Date())
             commit(result.list, "Change Chapter Time")
             player.seek(to: result.list[result.index].time)
         }

@@ -109,7 +109,8 @@ struct ChapterKeyListener: NSViewRepresentable {
                 // window puts the cursor in the first name.
                 guard let self, let window = self.window else { return }
                 let focused = window.firstResponder
-                guard focused === window || focused is NSTableView && !self.listWasClicked.wrappedValue else { return }
+                guard focused === window || focused is TabKeyboard.Holder
+                        || focused is NSTableView && !self.listWasClicked.wrappedValue else { return }
                 window.makeFirstResponder(self)
             }
         }
@@ -142,7 +143,7 @@ struct ChapterKeyListener: NSViewRepresentable {
             let focused = window.firstResponder
             if focused is NSText { return false }
             // The view around the tab can hold the focus; only something else, a list or a button, wants its keys.
-            if key.belongsToFocusedControl, let view = focused as? NSView, !isDescendant(of: view),
+            if key.belongsToFocusedControl, let view = focused as? NSView, !isDescendant(of: view), !(view is TabKeyboard.Holder),
                listWasClicked.wrappedValue || !(view is NSTableView) { return false }
             onKey(key)
             return true
