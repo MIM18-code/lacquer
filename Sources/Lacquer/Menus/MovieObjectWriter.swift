@@ -27,6 +27,11 @@ struct NavCommand: Equatable, Sendable {
         NavCommand(opcode: 0x5040_0001, destination: UInt32(register), source: UInt32(value))
     }
 
+    /// GPR[register] = GPR[source].
+    static func move(register: Int, from source: Int) -> NavCommand {
+        NavCommand(opcode: 0x5000_0001, destination: UInt32(register), source: UInt32(source))
+    }
+
     /// Run the next command only if GPR[register] == value.
     static func ifEqual(register: Int, value: Int) -> NavCommand {
         NavCommand(opcode: 0x4840_0200, destination: UInt32(register), source: UInt32(value))

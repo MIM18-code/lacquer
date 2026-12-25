@@ -29,6 +29,8 @@ final class NavCommandTests: XCTestCase {
         // tsMuxeR's MovieObject: Move GPR10 = 0, then PlayPLatMK 0 at GPR10's mark.
         XCTAssertEqual(NavCommand.move(register: 10, value: 0).bytes, hex("504000010000000a00000000"))
         XCTAssertEqual(NavCommand.playPlaylist(0, markInRegister: 10).bytes, hex("42820000000000000000000a"))
+        // The same Move with the source a register: libbluray's operand count 2, no immediate flag.
+        XCTAssertEqual(NavCommand.move(register: 1, from: 0).bytes, hex("500000010000000100000000"))
         XCTAssertEqual(NavCommand.jumpTitle(1).bytes, hex("218100000000000100000000"))
         XCTAssertEqual(NavCommand.ifEqual(register: 2, value: 1).bytes, hex("484002000000000200000001"))
         XCTAssertEqual(NavCommand.jumpObject(3).bytes, hex("218000000000000300000000"))
@@ -219,9 +221,12 @@ final class IGSEncoderTests: XCTestCase {
         for i in 0..<1000 { px += [UInt8(i % 256), UInt8((i / 4) % 256), UInt8((i * 7) % 256), 255] }
         let img = RGBAImage(width: 1000, height: 1, pixels: px)
         var palette = PaletteQuantizer.palette(for: [img])
-        XCTAssertLessThanOrEqual(palette.colors.count, 255)
         XCTAssertGreaterThan(palette.colors.count, 200)
-        XCTAssertFalse(palette.indices(for: img).contains(0))
+        // Players draw entry 255 as transparent, whatever the palette says.
+        let indices = palette.indices(for: img)
+        XCTAssertFalse(indices.contains(0))
+        XCTAssertFalse(indices.contains(255))
+        XCTAssertLessThanOrEqual(palette.definition().count, 2 + 5 * 255, "entries 0 to 254")
     }
 
     private func button(_ x: Int, commands: [NavCommand], size: Int = 64) -> IGSEncoder.Button {
@@ -388,7 +393,7 @@ final class M2TSMuxerTests: XCTestCase {
     }
 
     func testJustInTimeMeetsDeadlines() {
-        let times = M2TSMuxer.justInTime(counts: [3, 2], deadlines: [100_000, 101_000])
+        let times = M2TSMuxer.justInTime(counts: [3, 2], deadlines: [100_000, 101_000], spacing: 2030)
         XCTAssertEqual(times[1], [101_000 - 2030, 101_000])
         XCTAssertEqual(times[0].last!, 101_000 - 2 * 2030, "pushed back by the next frame's packets")
         XCTAssertEqual(times[0][1] - times[0][0], 2030)
@@ -427,7 +432,8 @@ final class MenuNavigationTests: XCTestCase {
         XCTAssertEqual(nav.index.titles, [IndexTable.Entry(movieObject: 0, interactive: false)])
         XCTAssertEqual(nav.objects[0].commands, [
             .setSubtitleStream(1, displayed: false), .ifEqual(register: 2, value: 1), .setSubtitleStream(1, displayed: true),
-            .ifEqual(register: 0, value: 0), .goto(7), .playPlaylist(0, markInRegister: 0), .goto(8),
+            .move(register: 1, from: 0), .move(register: 0, value: 0),
+            .ifEqual(register: 1, value: 0), .goto(9), .playPlaylist(0, markInRegister: 1), .goto(10),
             .playPlaylist(0), .jumpObject(1)
         ])
         XCTAssertTrue(nav.objects[0].resumeIntention)
@@ -453,7 +459,7 @@ final class MenuNavigationTests: XCTestCase {
         let noSubtitles = PlaylistSummary(markCount: 1, subtitleStreams: 0, audioStreams: 1)
         let nav = try HDMVMenuAuthor.navigation(for: menu, film: noSubtitles)
         XCTAssertEqual(nav.objects[1].commands, [.setButtonPage(button: 0, page: 0), .playPlaylist(1000)])
-        XCTAssertEqual(nav.objects[0].commands.count, 6, "no subtitle commands")
+        XCTAssertEqual(nav.objects[0].commands.count, 8, "no subtitle commands")
     }
 
     func testRejectsBadMenus() {
@@ -513,7 +519,7 @@ final class IGBudgetAndMapTests: XCTestCase {
     func testOversizedGraphicsDropToFewerColours() throws {
         let buttons = rampButtons(2)
         let full = try IGSEncoder.displaySet(buttons: buttons, defaultButton: nil, maxCodedBytes: .max)
-        XCTAssertEqual(full.paletteSize, 255)
+        XCTAssertEqual(full.paletteSize, 254)
         let again = try IGSEncoder.displaySet(buttons: buttons, defaultButton: nil, maxCodedBytes: .max)
         XCTAssertEqual(again.segments.map(\.bytes), full.segments.map(\.bytes), "same images, same bytes")
         let limit = full.codedBytes - 1

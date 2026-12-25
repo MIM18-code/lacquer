@@ -1,5 +1,7 @@
 # GUI re-test for Lacquer 0.2.0 build 2 (prompt for Codex with computer use)
 
+Kept as a record. It describes the 0.2.0 window; the tabbed window and menu studio replaced it in December 2026, so rewrite the steps before using it again.
+
 Paste everything below the line into Codex. It re-checks the five findings from `~/Desktop/lacquer-gui-test-2/REPORT.md` on the fixed build, then does a short regression sweep.
 
 ---

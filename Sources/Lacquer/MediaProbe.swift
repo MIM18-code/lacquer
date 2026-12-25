@@ -9,6 +9,7 @@ struct MediaProbe {
             "-print_format", "json",
             "-show_format",
             "-show_streams",
+            "-show_chapters",
             url.path
         ]
         let result = try await ProcessRunner.run(ffprobe, arguments: args)
@@ -75,6 +76,10 @@ struct MediaProbe {
         // carry it on the video stream.
         let streamDuration = Double((v["duration"] as? String) ?? "0") ?? 0
         let resolvedDuration = duration > 0 ? duration : streamDuration
+        // Matroska keeps each stream's end time in a tag instead.
+        let endTag = ((v["tags"] as? [String: Any])?["DURATION"] as? String).flatMap(parseClock) ?? 0
+        let start = Double((v["start_time"] as? String) ?? "0") ?? 0
+        let videoDuration = streamDuration > 0 ? streamDuration : endTag - start
         guard resolvedDuration > 0 else {
             throw NSError(
                 domain: "MediaProbe", code: 3,
@@ -96,8 +101,23 @@ struct MediaProbe {
             pixelFormat: (v["pix_fmt"] as? String) ?? "",
             videoStreamIndex: (v["index"] as? Int) ?? 0,
             sampleAspect: parseRatio((v["sample_aspect_ratio"] as? String) ?? ""),
-            videoStartTime: Double((v["start_time"] as? String) ?? "0") ?? 0
+            videoStartTime: start,
+            videoDuration: videoDuration > 0 ? videoDuration : nil,
+            chapters: parseChapters(json["chapters"] as? [[String: Any]] ?? [], duration: min(resolvedDuration, videoDuration > 0 ? videoDuration : resolvedDuration))
         )
+    }
+
+    /// Chapters embedded in the file. A single unnamed one is only a
+    /// container's way of saying "the whole file", so it doesn't count.
+    private func parseChapters(_ list: [[String: Any]], duration: Double) -> [DiscChapter] {
+        let chapters = list.compactMap { c -> DiscChapter? in
+            guard let start = Double((c["start_time"] as? String) ?? "") else { return nil }
+            let tags = c["tags"] as? [String: Any] ?? [:]
+            let title = ((tags["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return DiscChapter(time: start, name: String(title.prefix(DiscChapter.maxNameLength)))
+        }
+        let normalized = DiscChapter.normalized(chapters, duration: duration)
+        return normalized.count > 1 ? normalized : []
     }
 
     private func parseAudio(_ s: [String: Any]) -> AudioStreamInfo {
@@ -136,6 +156,12 @@ struct MediaProbe {
         let parts = str.split(separator: ":").compactMap { Double($0) }
         guard parts.count == 2, parts[0] > 0, parts[1] > 0 else { return 1 }
         return parts[0] / parts[1]
+    }
+
+    /// "00:01:02.500000000" in seconds.
+    private func parseClock(_ str: String) -> Double? {
+        let parts = str.split(separator: ":").compactMap { Double($0) }
+        return parts.count == 3 ? (parts[0] * 60 + parts[1]) * 60 + parts[2] : nil
     }
 
     private func parseRational(_ str: String) -> Double {

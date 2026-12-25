@@ -135,20 +135,22 @@ enum VideoStandard: String, CaseIterable, Identifiable, Codable, Sendable {
     /// The Blu-ray standard that carries a source's motion without dropping
     /// or repeating frames. Blu-ray has no 1080p25 or 1080p29.97, so 25p and
     /// 29.97p sources go out as 1080i flagged as progressive segmented
-    /// frames, and 50p/59.94p sources are paired into fields. Rates that
-    /// match nothing fall back to 1080p23.976.
+    /// frames, and 50p/59.94p sources are paired into fields. A phone or a
+    /// screen recording averages a little off its real rate (29.7 for 30),
+    /// so the nearest rate within 3% is the one meant. Rates that match
+    /// nothing fall back to 1080p23.976.
     static func suggested(forFrameRate fps: Double, interlaced: Bool) -> VideoStandard {
-        func near(_ a: Double, _ b: Double) -> Bool { abs(a - b) < 0.02 }
-        if interlaced {
-            if near(fps, 25) { return .i1080_25 }
-            if near(fps, 29.97) || near(fps, 30) { return .i1080_2997 }
-        }
-        if near(fps, 23.976) { return .p1080_2398 }
-        if near(fps, 24) { return .p1080_24 }
-        if near(fps, 25) || near(fps, 50) { return .i1080_25 }
-        if near(fps, 29.97) || near(fps, 30) || near(fps, 59.94) || near(fps, 60) { return .i1080_2997 }
-        return .p1080_2398
+        let rates: [(Double, VideoStandard)] = [
+            (24000.0 / 1001, .p1080_2398), (24, .p1080_24), (25, .i1080_25), (50, .i1080_25),
+            (30000.0 / 1001, .i1080_2997), (30, .i1080_2997), (60000.0 / 1001, .i1080_2997), (60, .i1080_2997),
+        ]
+        guard let nearest = rates.min(by: { abs($0.0 - fps) < abs($1.0 - fps) }),
+              abs(nearest.0 - fps) / nearest.0 < nearMiss else { return .p1080_2398 }
+        return nearest.1
     }
+
+    /// How far off a rate can average and still be that rate.
+    private static let nearMiss = 0.03
 
     /// How cleanly a source's frame rate maps onto this standard. Nil means
     /// every source frame (or field) lands on the disc once.
@@ -176,6 +178,11 @@ enum VideoStandard: String, CaseIterable, Identifiable, Codable, Sendable {
             let secondsPerFrame = 1 / abs(fps - base)
             let verb = fps > base ? "dropped" : "repeated"
             return .minor("\(sourceLabel) source on \(targetLabel): one frame \(verb) every \(Int(secondsPerFrame.rounded())) s.")
+        }
+        // The frames a variable-rate recording left out are the ones repeated.
+        if let base = clean.first(where: { abs(ratio($0) - 1) < Self.nearMiss }) {
+            let percent = max(1, Int((abs(ratio(base) - 1) * 100).rounded()))
+            return .minor("\(sourceLabel) on average, so about \(percent)% of frames are \(fps > base ? "dropped" : "repeated") to make \(targetLabel).")
         }
         let suggestion = Self.suggested(forFrameRate: fps, interlaced: sourceInterlaced)
         let hint = suggestion == self ? "" : " Use \(suggestion.shortName) instead."
@@ -278,6 +285,14 @@ struct ChaptersConfig: Equatable, Codable, Sendable {
                 .filter { $0 >= 0 && $0 < duration }
             return ([0] + parsed).sorted().uniqued()
         }
+    }
+
+    /// The chapters those times make on a disc. A menu saved by an older
+    /// version names its own scenes, so they take their names from it.
+    func chapters(duration: Double, menu: MenuTemplate?) -> [DiscChapter] {
+        DiscChapter.normalized(chapterTimes(duration: duration).enumerated().map { i, time in
+            DiscChapter(time: time, name: menu?.legacySceneName(i) ?? "")
+        }, duration: duration)
     }
 
     private func autoChapters(interval: Double, duration: Double) -> [Double] {
@@ -483,11 +498,29 @@ struct MediaInfo: Equatable, Sendable {
     /// Pixel aspect ratio; 1 for square pixels. Anamorphic DV is 32:27 or 8:9.
     var sampleAspect: Double = 1
     var videoStartTime: Double = 0
+    /// Length of the picture alone, when the file says.
+    var videoDuration: Double?
+    /// Chapters embedded in the file (Final Cut and Compressor write them),
+    /// normalized; empty when it has none.
+    var chapters: [DiscChapter] = []
 
     /// PQ (HDR10, Dolby Vision base layer) or HLG.
     var isHDR: Bool {
         colorTransfer == "smpte2084" || colorTransfer == "arib-std-b67"
     }
+
+    /// The sound can run on after the last frame. Chapters and stills can't.
+    var pictureDuration: Double { min(duration, videoDuration ?? duration) }
+
+    /// HD video with no colour tag is BT.709, but ffmpeg takes it for BT.601
+    /// and shifts reds and greens.
+    var isUntaggedHD: Bool {
+        guard colorSpace.isEmpty || colorSpace == "unknown", !isHDR else { return false }
+        let isRGB = ["rgb", "bgr", "gbr", "argb", "abgr", "0rgb", "0bgr", "pal8"].contains { pixelFormat.hasPrefix($0) }
+        return !isRGB && Self.isHD(width: width, height: height)
+    }
+
+    static func isHD(width: Int, height: Int) -> Bool { height >= 720 || width >= 1280 }
 
     /// Standard-definition matrices that need converting to BT.709.
     var usesBT601Matrix: Bool {
@@ -567,14 +600,26 @@ enum JobStatus: String, Equatable, Sendable {
     var isEditable: Bool { self == .pending || canRetry }
 }
 
-enum EncodeStage: String, Equatable, Sendable {
-    case idle          = "Idle"
-    case checking      = "Checking"
-    case encodingVideo = "Encoding video"
-    case encodingAudio = "Encoding audio"
-    case muxing        = "Authoring disc"
-    case done          = "Done"
-    case failed        = "Failed"
+enum EncodeStage: Equatable, Sendable {
+    case idle, checking, encodingVideo, encodingAudio
+    /// Counted from 1, picture and sound together.
+    case encodingExtra(Int, of: Int)
+    case muxing, done, failed
+
+    /// What the disc's row says.
+    var rawValue: String {
+        switch self {
+        case .idle: return "Idle"
+        case .checking: return "Checking"
+        case .encodingVideo: return "Encoding video"
+        case .encodingAudio: return "Encoding audio"
+        case .encodingExtra(let n, let count):
+            return count == 1 ? "Encoding the extra" : "Encoding extra \(n) of \(count)"
+        case .muxing: return "Authoring disc"
+        case .done: return "Done"
+        case .failed: return "Failed"
+        }
+    }
 }
 
 struct EncodeJob: Identifiable, Equatable, Sendable {
@@ -592,16 +637,25 @@ struct EncodeJob: Identifiable, Equatable, Sendable {
     var subtitleLanguageCode: String = "eng"
     /// On-screen disc menu, or nil for a disc that plays straight away.
     var menu: MenuTemplate?
+    /// This disc's own chapters. Nil follows the setting for every disc.
+    var chapters: [DiscChapter]?
+    /// Bonus films, reached from the menu.
+    var extras: [DiscExtra] = []
+    /// Extras left out because their drive isn't connected.
+    var offlineExtras: [OfflineExtra] = []
     var status: JobStatus = .pending
     var stage: EncodeStage = .idle
     var progress: Double = 0
     var startedAt: Date?
     var errorMessage: String?
-    /// The output kind the job was started with. Pending jobs follow the
-    /// sidebar; once a job starts, this is what it actually writes.
+    /// The output kind the job was started with: what a running or finished
+    /// disc really is. nil on one that can still change (waiting, failed or
+    /// stopped), which follows the settings.
     var startedOutputMode: OutputMode?
     /// The video standard the job was started with, for the same reason.
     var startedStandard: VideoStandard?
+    /// And the chapters.
+    var startedChapters: [DiscChapter]?
     /// Set when the job finishes or fails after writing a log.
     var outputURL: URL?
     var logURL: URL?
@@ -611,6 +665,18 @@ struct EncodeJob: Identifiable, Equatable, Sendable {
         self.inputURL = inputURL
         self.mediaInfo = mediaInfo
         self.audioSource = AudioStreamPicker.bestSource(for: mediaInfo)
+    }
+
+    /// Whether a disc that has started has its extras on it: only a menu
+    /// can reach them, and M2TS output has room for the film alone.
+    var startedWithExtras: Bool { !extras.isEmpty && menu != nil && startedOutputMode != .m2tsOnly }
+
+    /// The chapters the disc gets: its own, or the ones the setting for
+    /// every disc makes. Names from menus saved by older versions are filled in.
+    func resolvedChapters(with settings: EncodeSettings) -> [DiscChapter] {
+        if let startedChapters { return startedChapters }
+        if let chapters { return DiscChapter.normalized(chapters, duration: mediaInfo.pictureDuration) }
+        return settings.chapters.chapters(duration: mediaInfo.pictureDuration, menu: menu)
     }
 
     func standard(with settings: EncodeSettings) -> VideoStandard {
@@ -638,6 +704,9 @@ struct SavedJob: Codable, Equatable {
     var subtitlePath: String?
     var subtitleLanguageCode: String
     var menu: MenuTemplate?
+    /// Both optional, so a queue saved by an older version still reads.
+    var chapters: [DiscChapter]?
+    var extras: [SavedExtra]?
     var status: Status
     var errorMessage: String?
 
@@ -656,13 +725,21 @@ struct SavedJob: Codable, Equatable {
         subtitlePath = job.subtitleURL?.path
         subtitleLanguageCode = job.subtitleLanguageCode
         menu = job.menu
+        chapters = job.chapters
+        let all = (0...job.extras.count).flatMap { place in
+            job.offlineExtras.filter { $0.place(in: job.extras) == place }.map(\.saved)
+                + job.extras.dropFirst(place).prefix(1).map(SavedExtra.init)
+        }
+        extras = all.isEmpty ? nil : all
         errorMessage = status == .failed ? job.errorMessage : nil
     }
 
     /// Puts the saved choices back on a freshly probed job. A saved audio
     /// choice the new probe doesn't offer (the master was re-exported with
-    /// other tracks) falls back to the best guess; a missing subtitle file
-    /// is dropped.
+    /// other tracks) falls back to the best guess. A missing subtitle file is
+    /// dropped, but one on a drive that isn't connected stays: the disc
+    /// won't start without it. Extras need probing first, so the coordinator
+    /// adds them.
     func apply(to job: inout EncodeJob, fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) {
         job.standardOverride = standardOverride
         if job.mediaInfo.audioOptions.contains(where: { $0.source == audioSource }) {
@@ -670,11 +747,14 @@ struct SavedJob: Codable, Equatable {
         } else {
             job.audioSource = AudioStreamPicker.bestSource(for: job.mediaInfo)
         }
-        if let subtitlePath, fileExists(subtitlePath) {
-            job.subtitleURL = URL(fileURLWithPath: subtitlePath)
+        if let url = subtitlePath.map({ URL(fileURLWithPath: $0) }),
+           fileExists(url.path) || EncodeCoordinator.isOnDisconnectedVolume(url) {
+            job.subtitleURL = url
         }
         job.subtitleLanguageCode = subtitleLanguageCode
         job.menu = menu
+        // Kept even if the new cut is shorter: chapters past its end are left out when the disc is planned.
+        job.chapters = chapters
         switch status {
         case .pending: job.status = .pending
         case .failed:

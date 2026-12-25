@@ -6,8 +6,9 @@ import Foundation
 enum MenuPreview {
     enum Highlight { case none, selected(Int), activated(Int) }
 
+    /// Works for pages of any size: rects are in frame pixels either way.
     static func composite(_ page: MenuPage, highlight: Highlight, showSafeAreas: Bool = false) -> CGImage {
-        let c = MenuCanvas(width: 1920, height: 1080, opaque: true)
+        let c = MenuCanvas(width: 1920, height: 1080, opaque: true, scale: CGFloat(page.background.width) / 1920)
         c.draw(page.background, in: MenuGeometry.frame, fit: .fill)
         for (i, b) in page.buttons.enumerated() {
             var image = b.normal
@@ -27,5 +28,13 @@ enum MenuPreview {
             c.ctx.stroke(MenuGeometry.actionSafe)
         }
         return c.makeImage()
+    }
+
+    /// The main page with its first button selected, `width` pixels wide,
+    /// from a still you already have.
+    static func thumbnail(template: MenuTemplate, content: MenuContent, still: CGImage, width: Int = 480) -> CGImage {
+        let plan = MenuPlanner.plan(template: template, content: content)
+        let page = MenuRenderer.composePage(plan: plan, index: 0, pictures: MenuPictures(still: still), width: width)
+        return composite(page, highlight: .selected(page.defaultButton))
     }
 }

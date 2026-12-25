@@ -43,83 +43,106 @@ enum MenuPalette {
     // MARK: Quantizing
 
     /// Reduces a set of images that will share one palette to at most
-    /// `maxEntries` colours. Alpha snaps to 16 levels; RGB collapses onto
-    /// at most `(maxEntries - 1) / (alphaLevels - 1)` base colours chosen by
-    /// weight, which for flat designs with anti-aliased edges loses nothing
-    /// you can see. Images keep their sizes.
+    /// `maxEntries` colours, keeping their sizes. Alpha snaps to 16 levels
+    /// and RGB to as many base colours as then fit. Only pairs that occur
+    /// count, so flat shapes with soft edges, and text knocked out of a solid
+    /// block, both come through with nothing you can see lost.
     static func reduce(_ images: [CGImage], maxEntries: Int = MenuPalette.maxEntries) -> [CGImage] {
-        let baseColorLimit = max(1, (maxEntries - 1) / (alphaLevels - 1))
         let decoded = images.map { MenuImageIO.straightRGBA($0) }
 
-        // Weight each RGB by alpha² over pixels solid enough to trust their colour.
-        var weights: [UInt32: Double] = [:]
+        // Every colour with its alpha level, and how many pixels have it.
+        var counts: [UInt32: Int] = [:]
         for bytes in decoded {
             bytes.withUnsafeBufferPointer { p in
-                var i = 0
                 // Runs of one colour (fills, the veil) are common: batch them.
-                var runKey: UInt32 = 0, runWeight = 0.0
-                while i < p.count {
-                    let a = Int(p[i + 3])
-                    if a >= 64 {
-                        let key = UInt32(p[i]) << 16 | UInt32(p[i + 1]) << 8 | UInt32(p[i + 2])
-                        if key != runKey {
-                            if runWeight > 0 { weights[runKey, default: 0] += runWeight }
-                            runKey = key; runWeight = 0
-                        }
-                        runWeight += Double(a * a)
+                var runKey: UInt32 = 0, run = 0
+                for i in stride(from: 0, to: p.count, by: 4) {
+                    let key = snapped(p, i)
+                    if key != runKey {
+                        if runKey != 0 { counts[runKey, default: 0] += run }
+                        runKey = key; run = 0
                     }
-                    i += 4
+                    run += 1
                 }
-                if runWeight > 0 { weights[runKey, default: 0] += runWeight }
+                if runKey != 0 { counts[runKey, default: 0] += run }
             }
         }
-        // Leader clustering, heaviest colour first: a colour within 12 RGB
-        // units of an existing centre joins it. Rounding noise at low alpha
-        // lands here and merges into its real colour.
-        let sorted = weights.sorted { $0.value > $1.value || ($0.value == $1.value && $0.key < $1.key) }
-        var centres: [(r: Int, g: Int, b: Int)] = []
-        for (key, _) in sorted {
-            let c = unpack(key)
-            if centres.contains(where: { distance($0, c) <= 12 * 12 }) { continue }
-            if centres.count < baseColorLimit { centres.append(c) }
+        // Weight each RGB by alpha² over pixels solid enough to trust their colour.
+        var weights: [UInt32: Double] = [:]
+        for (key, count) in counts where key & 0xF >= 4 {
+            weights[key >> 4, default: 0] += Double(count) * Double((key & 0xF) * (key & 0xF))
         }
-        if centres.isEmpty { centres = [(255, 255, 255)] }
+        let heaviest = weights.sorted { $0.value > $1.value || ($0.value == $1.value && $0.key < $1.key) }.map { unpack($0.key) }
 
-        var nearestCache: [UInt32: Int] = [:]
-        func nearest(_ key: UInt32) -> Int {
-            if let hit = nearestCache[key] { return hit }
-            let c = unpack(key)
-            var best = 0, bestD = Int.max
-            for (idx, centre) in centres.enumerated() {
-                let d = distance(centre, c)
-                if d < bestD { bestD = d; best = idx }
-            }
-            nearestCache[key] = best
-            return best
+        // As many base colours as leave the pairs in use under the limit.
+        let least = max(1, (maxEntries - 1) / (alphaLevels - 1))
+        var palette = Palette(centres: [], nearest: [:])
+        for limit in [96, 72, 56, 44, 34, 26, 20, least] where limit >= least {
+            palette = Palette(heaviest: heaviest, limit: limit, keys: Set(counts.keys.map { $0 >> 4 }))
+            let used = Set(counts.keys.map { UInt32(palette.nearest[$0 >> 4]!) << 4 | $0 & 0xF })
+            if used.count < maxEntries { break }
         }
 
         return zip(images, decoded).map { image, bytes in
             var out = bytes
             out.withUnsafeMutableBufferPointer { p in
-                var i = 0
                 var lastKey: UInt32 = .max
-                var lastCentre = centres[0]
-                while i < p.count {
-                    let a = Int(p[i + 3])
-                    let level = (a * (alphaLevels - 1) + 127) / 255
-                    if level == 0 {
-                        p[i] = 0; p[i + 1] = 0; p[i + 2] = 0; p[i + 3] = 0
-                    } else {
-                        let key = UInt32(p[i]) << 16 | UInt32(p[i + 1]) << 8 | UInt32(p[i + 2])
-                        if key != lastKey { lastKey = key; lastCentre = centres[nearest(key)] }
-                        let c = lastCentre
-                        p[i] = UInt8(c.r); p[i + 1] = UInt8(c.g); p[i + 2] = UInt8(c.b)
-                        p[i + 3] = UInt8(level * 255 / (alphaLevels - 1))
+                var last = (r: UInt8(0), g: UInt8(0), b: UInt8(0), a: UInt8(0))
+                for i in stride(from: 0, to: p.count, by: 4) {
+                    let key = snapped(UnsafeBufferPointer(p), i)
+                    if key != lastKey {
+                        lastKey = key
+                        if key == 0 {
+                            last = (0, 0, 0, 0)
+                        } else {
+                            let c = palette.centres[palette.nearest[key >> 4]!]
+                            last = (UInt8(c.r), UInt8(c.g), UInt8(c.b), UInt8(Int(key & 0xF) * 255 / (alphaLevels - 1)))
+                        }
                     }
-                    i += 4
+                    p[i] = last.r; p[i + 1] = last.g; p[i + 2] = last.b; p[i + 3] = last.a
                 }
             }
             return MenuImageIO.image(width: image.width, height: image.height, straightRGBA: out) ?? image
+        }
+    }
+
+    /// RGB and alpha level packed as 0x0RRGGBBA; 0 is transparent.
+    @inline(__always)
+    private static func snapped(_ p: UnsafeBufferPointer<UInt8>, _ i: Int) -> UInt32 {
+        let level = (UInt32(p[i + 3]) * UInt32(alphaLevels - 1) + 127) / 255
+        return level == 0 ? 0 : UInt32(p[i]) << 20 | UInt32(p[i + 1]) << 12 | UInt32(p[i + 2]) << 4 | level
+    }
+
+    private struct Palette {
+        var centres: [(r: Int, g: Int, b: Int)]
+        /// Index of the centre each colour goes to.
+        var nearest: [UInt32: Int]
+
+        init(centres: [(r: Int, g: Int, b: Int)], nearest: [UInt32: Int]) {
+            self.centres = centres
+            self.nearest = nearest
+        }
+
+        /// Leader clustering, heaviest colour first: a colour within 12 RGB
+        /// units of an existing centre joins it. Rounding noise at low alpha
+        /// lands here and merges into its real colour.
+        init(heaviest: [(r: Int, g: Int, b: Int)], limit: Int, keys: Set<UInt32>) {
+            centres = []
+            nearest = [:]
+            for c in heaviest where !centres.contains(where: { distance($0, c) <= 12 * 12 }) {
+                centres.append(c)
+                if centres.count == limit { break }
+            }
+            if centres.isEmpty { centres = [(255, 255, 255)] }
+            for key in keys {
+                let c = unpack(key)
+                var best = 0, bestDistance = Int.max
+                for (i, centre) in centres.enumerated() {
+                    let d = distance(centre, c)
+                    if d < bestDistance { bestDistance = d; best = i }
+                }
+                nearest[key] = best
+            }
         }
     }
 

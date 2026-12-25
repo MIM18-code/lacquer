@@ -5,12 +5,14 @@ import Foundation
 /// A plain two-level menu drawn with CoreGraphics, for `--menu-demo` and the
 /// libbluray check: a main page (Play, Scenes, and Subtitles On/Off when
 /// the film has subtitles) and scene pages of up to eight chapter buttons
-/// with Back and, when there are more chapters, Next.
+/// with Back and, when there are more chapters, Next. With extras, an
+/// Extras page lists the first eight, and the main page also plays the first
+/// one, so the check sees one extra come back to two different pages.
 enum MenuDemo {
     static let frame = CGSize(width: 1920, height: 1080)
     static let chaptersPerPage = 8
 
-    static func make(title: String, chapterTimes: [Double], subtitles: Bool) -> DiscMenu {
+    static func make(title: String, chapterTimes: [Double], subtitles: Bool, extras: [String] = []) -> DiscMenu {
         let chapters = chapterTimes.isEmpty ? [0] : chapterTimes
         let scenePageCount = (chapters.count + chaptersPerPage - 1) / chaptersPerPage
 
@@ -21,8 +23,12 @@ enum MenuDemo {
             labels += ["Subtitles On", "Subtitles Off"]
             actions += [.setSubtitles(on: true), .setSubtitles(on: false)]
         }
+        if let first = extras.first {
+            labels += ["Extras", first]
+            actions += [.goToPage(1 + scenePageCount), .playExtra(0)]
+        }
         let mainRects = labels.indices.map { i in
-            CGRect(x: 160, y: 520 + CGFloat(i) * 120, width: 520, height: 96)
+            CGRect(x: 160 + CGFloat(i / 4) * 560, y: 520 + CGFloat(i % 4) * 120, width: 520, height: 96)
         }
         var mainButtons = buttons(rects: mainRects, labels: labels, actions: actions, style: .list)
         link(&mainButtons)
@@ -54,7 +60,31 @@ enum MenuDemo {
             let heading = scenePageCount > 1 ? "Scenes \(s + 1) of \(scenePageCount)" : "Scenes"
             pages.append(MenuPage(background: background(title: title, subtitle: heading), buttons: sceneButtons))
         }
+        if !extras.isEmpty {
+            let shown = extras.prefix(chaptersPerPage)
+            let rects = shown.indices.map { n in
+                CGRect(x: 160 + CGFloat(n % 2) * 800, y: 340 + CGFloat(n / 2) * 120, width: 760, height: 96)
+            } + [CGRect(x: 160, y: 860, width: 300, height: 96)]
+            var extraButtons = buttons(rects: rects, labels: shown + ["Back"],
+                                       actions: shown.indices.map { .playExtra($0) } + [.goToPage(0)], style: .tile)
+            link(&extraButtons)
+            pages.append(MenuPage(background: background(title: title, subtitle: "Extras"), buttons: extraButtons))
+        }
         return DiscMenu(pages: pages)
+    }
+
+    /// Puts a stretch of a film behind the main page, and its sound under
+    /// every page.
+    static func addMotion(to menu: inout DiscMenu, film: URL, start: Double) {
+        let ctx = context(width: Int(frame.width), height: Int(frame.height))
+        let shade = [CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.7), CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0)]
+        let gradient = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: shade as CFArray, locations: [0, 1])!
+        ctx.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 1200, y: 0), options: [])
+        drawText("Moving menu", in: ctx, size: 96, color: CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1),
+                 at: CGPoint(x: 160, y: frame.height - 230), centered: false)
+        menu.pages[0].motion = MenuMotion(source: film, start: start, placement: CGRect(origin: .zero, size: frame),
+                                          overlay: ctx.makeImage()!)
+        menu.sound = MenuSound(source: film, start: start, volume: 0.8)
     }
 
     static func timeLabel(_ seconds: Double) -> String {

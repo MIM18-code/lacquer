@@ -181,7 +181,7 @@ final class MenuTests: XCTestCase {
                     let labels = page.buttons.compactMap { b -> String? in
                         if case .text(let s) = b.content { return s } else { return nil }
                     }
-                    XCTAssertEqual(labels.first, "Main menu")
+                    XCTAssertEqual(labels.first, "Main Menu")
                     XCTAssertEqual(labels.contains("Previous"), i > 1)
                     XCTAssertEqual(labels.contains("Next"), i < scenePages)
                     for b in page.buttons {
@@ -272,7 +272,9 @@ final class MenuTests: XCTestCase {
             for n in [6, 13, 40] {
                 for page in plan(style, chapters: n).pages {
                     let nav = page.neighbours
-                    for (i, node) in nav.enumerated() {
+                    // The Sidebar's tiles all lead left into its panel, so
+                    // that move can't have a way back for each.
+                    for (i, node) in nav.enumerated() where style != .sidebar || page.kind == .main {
                         if let r = node.right { XCTAssertEqual(nav[r].left, i, "\(style) right/left asymmetry at \(i)") }
                         if let l = node.left { XCTAssertEqual(nav[l].right, i, "\(style) left/right asymmetry at \(i)") }
                     }
@@ -303,9 +305,9 @@ final class MenuTests: XCTestCase {
         XCTAssertEqual(nav[3].up, 0)
         XCTAssertNil(nav[0].up)
         XCTAssertNil(nav[0].left)
-        // Row 2 leads down to the nav row: Main menu under the left column.
+        // Row 2 leads down to the nav row: Main Menu under the left column.
         XCTAssertEqual(page.buttons[nav[3].down!].action, .goToPage(0))
-        // Main menu then Next along the bottom.
+        // Main Menu then Next along the bottom.
         let mainMenu = 6, next = 7
         XCTAssertEqual(nav[mainMenu].right, next)
         XCTAssertEqual(nav[next].left, mainMenu)
@@ -427,7 +429,7 @@ final class MenuTests: XCTestCase {
         let menu = try await renderer.render(template: t, film: film, chapters: times, hasSubtitles: true)
         XCTAssertEqual(menu.pages.count, 3)
         XCTAssertEqual(menu.pages[0].background.width, 1920)
-        XCTAssertEqual(menu.pages[1].buttons.count, 8)   // 6 tiles, Main menu, Next
+        XCTAssertEqual(menu.pages[1].buttons.count, 8)   // 6 tiles, Main Menu, Next
         XCTAssertLessThanOrEqual(MenuPalette.colorCount(of: menu, page: 1), MenuPalette.maxEntries)
 
         // A single page on its own matches the full render's shape.
@@ -558,56 +560,47 @@ final class MenuTests: XCTestCase {
         XCTAssertLessThan(viaRenderer.max()! - viaRenderer.min()!, 20)
     }
 
-    // MARK: Designer busy state (review #12)
+    // MARK: Colour
 
-    @MainActor
-    func testBusyIndicatorClearsWhenSwitchingBackToACachedPage() async throws {
-        let t = template(.fullFrame)
-        let ch = chapters(8)
-        let full = MenuRenderer.compose(template: t, chapters: ch, hasSubtitles: false, still: still(), thumbnails: [:])
-        let model = MenuDesignerModel(ffmpeg: URL(fileURLWithPath: "/nonexistent")) { index, _, _, _, _ in
-            // The scene page takes a while and, like page composition, doesn't notice cancellation.
-            if index == 1 { try? await Task.sleep(nanoseconds: 400_000_000) }
-            return full.pages[index]
+    /// The disc shows the film's values as they are, so a still of the film
+    /// has to carry the same ones, tagged or not.
+    func testStillsKeepTheFilmsColours() async throws {
+        guard let ffmpeg = ffmpegForTests() else { throw XCTSkip("no ffmpeg available") }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lacquer-menu-colour-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        for tag in ["bt709", "unknown"] {
+            for (hex, expected) in [("404040", [64, 64, 64]), ("BF3E1E", [191, 62, 30]), ("2060A0", [32, 96, 160])] {
+                let film = dir.appendingPathComponent("\(tag)-\(hex).mov")
+                try await ProcessRunner.run(ffmpeg, arguments: [
+                    "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=0x\(hex):s=1280x720:r=24:d=0.5",
+                    "-vf", "format=gbrp,scale=out_color_matrix=bt709:out_range=tv,format=yuv422p10le,"
+                        + "setparams=color_primaries=\(tag):color_trc=\(tag):colorspace=\(tag)",
+                    "-c:v", "prores_ks", "-profile:v", "3", film.path
+                ])
+                let image = try await FrameStore(ffmpeg: ffmpeg).frame(film: film, at: 0.2, fitting: CGSize(width: 1280, height: 720))
+                let bytes = MenuImageIO.straightRGBA(image)
+                let middle = (360 * image.width + 640) * 4
+                for (channel, want) in expected.enumerated() {
+                    XCTAssertEqual(Int(bytes[middle + channel]), want, accuracy: 3, "\(tag) \(hex) channel \(channel)")
+                }
+            }
         }
-        model.debounceNanoseconds = 1_000_000
-        let film = URL(fileURLWithPath: "/nonexistent/film.mp4")
+    }
 
-        await model.refresh(template: t, film: film, chapters: ch, hasSubtitles: false, page: 0)
-        XCTAssertNotNil(model.displayed)
-        XCTAssertFalse(model.isRendering)
-
-        let slow = Task { @MainActor in
-            await model.refresh(template: t, film: film, chapters: ch, hasSubtitles: false, page: 1)
+    /// The stills have to read a film's colours the way the encode does.
+    func testUntaggedHDInFFmpegsWords() {
+        func untagged(_ format: String, _ size: String = "1920x1080") -> Bool {
+            FrameStore.isUntaggedHD(description: "Stream #0:0[0x1](und): Video: h264 (High) (avc1 / 0x31637661), \(format), \(size) [SAR 1:1 DAR 16:9], 39 kb/s, 25 fps")
         }
-        var waited = 0
-        while !model.isRendering, waited < 200 {
-            try await Task.sleep(nanoseconds: 10_000_000)
-            waited += 1
-        }
-        XCTAssertTrue(model.isRendering, "the scene page should be rendering")
-
-        // Select Main Menu again: the view cancels the page-1 request and asks for page 0, which is cached.
-        slow.cancel()
-        await model.refresh(template: t, film: film, chapters: ch, hasSubtitles: false, page: 0)
-        XCTAssertFalse(model.isRendering, "cached replacement must retire the busy state")
-
-        // The cancelled render finishing late must not turn it back on.
-        await slow.value
-        XCTAssertFalse(model.isRendering)
-
-        // A cancelled render with nothing after it also clears.
-        model.pageIndex = 1
-        let lone = Task { @MainActor in
-            await model.refresh(template: t, film: film, chapters: ch, hasSubtitles: false, page: 1)
-        }
-        waited = 0
-        while !model.isRendering, waited < 200 {
-            try await Task.sleep(nanoseconds: 10_000_000)
-            waited += 1
-        }
-        lone.cancel()
-        await lone.value
-        XCTAssertFalse(model.isRendering)
+        XCTAssertTrue(untagged("yuv420p(progressive)"))
+        XCTAssertTrue(untagged("yuv420p(progressive)", "1280x536"))
+        XCTAssertTrue(untagged("yuv420p(tv, unknown/bt709/bt709, progressive)"))
+        XCTAssertFalse(untagged("yuv420p(progressive)", "720x576"))
+        XCTAssertFalse(untagged("yuv420p(tv, bt709/unknown/unknown, progressive)"))
+        XCTAssertFalse(untagged("yuv420p(tv, bt709, progressive)"))
+        XCTAssertFalse(untagged("yuv420p10le(tv, unknown/bt2020/smpte2084, progressive)"))
+        XCTAssertFalse(untagged("rgb24(progressive)"))
     }
 }

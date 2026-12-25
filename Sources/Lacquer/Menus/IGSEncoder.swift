@@ -132,8 +132,10 @@ struct IGDisplaySet: Sendable {
 /// then Play while paused, or quickly, played the film with subtitles on.
 /// While an activated animation runs, libbluray ignores the remote, so the
 /// second press is dropped instead of the first. The lock ends when the
-/// page changes or the button is re-selected, i.e. once its commands ran. All of a page's overlays share one palette
-/// of up to 255 colours plus transparent entry 0.
+/// page changes or the button is re-selected, i.e. once its commands ran.
+///
+/// All of a page's overlays share one palette of up to 254 colours plus
+/// transparent entry 0.
 enum IGSEncoder {
     struct Button {
         var rect: CGRect
@@ -155,7 +157,7 @@ enum IGSEncoder {
             case .tooManyButtons(let n): return "A menu page has \(n) buttons; HDMV allows 255 per page."
             case .compositionTooLarge(let n): return "A menu page's button table is \(n) bytes, more than one segment holds."
             case .graphicsTooLarge(let n, let limit):
-                return "A menu page's button graphics need \(n / 1024) KB even at 15 colours; players hold \(limit / 1024) KB. Use fewer or simpler buttons."
+                return "A menu page's button graphics need \(n / 1024) KB even at 15 colors; players hold \(limit / 1024) KB. Use fewer or simpler buttons."
             case .badButtonImage(let i, let why): return "Menu button \(i + 1): \(why)."
             }
         }
@@ -170,7 +172,7 @@ enum IGSEncoder {
 
     /// Palette sizes tried, largest first, when a page's graphics don't fit
     /// the coded-data buffer. Fewer colours give longer runs.
-    static let paletteSteps = [255, 127, 63, 31, 15]
+    static let paletteSteps = [IGPalette.maxColors, 127, 63, 31, 15]
 
     static func displaySet(buttons: [Button], defaultButton: Int?,
                            width: Int = 1920, height: Int = 1080, frameRateCode: Int = 1,
@@ -337,9 +339,12 @@ struct RGBAImage {
     }
 }
 
-/// A palette of at most 255 opaque-or-translucent colours plus fully
+/// A palette of at most 254 opaque-or-translucent colours plus fully
 /// transparent entry 0, and the lookup from RGBA to entry.
 struct IGPalette {
+    /// Entries 1 to 254. Players draw entry 255 as transparent whatever it holds.
+    static let maxColors = 254
+
     /// RGBA of entries 1...count.
     var colors: [[UInt8]]
     private var lookup: [UInt32: UInt8] = [:]
@@ -398,9 +403,9 @@ struct IGPalette {
 }
 
 /// Median-cut colour reduction over every overlay on a page. Pages with
-/// 255 or fewer distinct colours keep them exactly.
+/// 254 or fewer distinct colours keep them exactly.
 enum PaletteQuantizer {
-    static func palette(for images: [RGBAImage], maxColors: Int = 255) -> IGPalette {
+    static func palette(for images: [RGBAImage], maxColors: Int = IGPalette.maxColors) -> IGPalette {
         var histogram: [UInt32: Int] = [:]
         for image in images {
             let p = image.pixels

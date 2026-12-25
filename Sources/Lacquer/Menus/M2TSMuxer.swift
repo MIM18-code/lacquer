@@ -21,9 +21,12 @@ enum TransportStreamPIDs {
 /// - The IG display set goes first at 16 Mbit/s, and its decode and
 ///   presentation times follow from when each segment has fully arrived.
 /// - The first video frame is presented with the menu (ICS PTS).
-/// - Video and audio arrive just in time at 20 Mbit/s, scheduled backwards
-///   from each frame's decode time, so the decoder buffer holds no more
-///   than the encoder's VBV allowed.
+/// - Video arrives just in time at 20 Mbit/s, scheduled backwards from each
+///   frame's decode time, so the decoder buffer holds no more than the
+///   encoder's VBV allowed. A clip with B-frames decodes one frame ahead of
+///   what it shows; its P-frames and the B-frames after them carry both times.
+/// - AC-3 also arrives just in time, at the 2 Mbit/s the decoder's audio
+///   transport buffer empties at.
 /// - PAT, PMT and a PCR go out every 70 ms, the SIT every 700 ms.
 /// - Packets never go out faster than 45 Mbit/s, under the 48 Mbit/s limit.
 /// - Each packet's arrival time stamp is the 27 MHz clock, so ATS and PCR
@@ -32,6 +35,9 @@ enum M2TSMuxer {
     struct AccessUnit: Sendable {
         var data: [UInt8]
         var isKeyframe: Bool
+        /// False for a B-frame nothing refers to: it's shown before the
+        /// reference frame that was decoded ahead of it.
+        var isReference = true
     }
 
     struct FrameRate: Equatable, Sendable {
@@ -84,6 +90,7 @@ enum M2TSMuxer {
     static let systemSpacing: Int64 = 900        // 45 Mbit/s
     static let graphicsSpacing: Int64 = 2538     // 16 Mbit/s
     static let streamSpacing: Int64 = 2030       // 20 Mbit/s
+    static let audioSpacing: Int64 = 20_304      // 2 Mbit/s
     static let psiInterval: Int64 = 70 * 27_000  // 70 ms
     static let decodeMargin90k: Int64 = 900      // 10 ms
     static let graphicsMargin90k: Int64 = 450    // 5 ms
@@ -100,7 +107,6 @@ enum M2TSMuxer {
         /// 27 MHz: the last packet must arrive by then.
         var deadline: Int64
         var label: String
-        var packetCount: Int { (bytes.count + 183) / 184 }
     }
 
     static func mux(_ input: Input, to url: URL) throws -> Result {
@@ -122,14 +128,22 @@ enum M2TSMuxer {
 
         // ---- Video and audio, just in time before each decode time.
         let fps = input.frameRate
-        func videoPES(_ au: AccessUnit, pts: Int64) -> [UInt8] {
-            pesBytes(streamID: 0xE0, pts: pts, dts: nil, payload: au.data, bounded: false)
+        let shown = displayOrder(input.video)
+        // Frames between decoding the first frame and showing it.
+        let delay = input.video.allSatisfy(\.isReference) ? 0 : 1
+        /// Times relative to the first frame's decode.
+        func decodeTime(_ k: Int) -> Int64 { fps.pts(ofFrame: k) }
+        func displayTime(_ k: Int) -> Int64 { fps.pts(ofFrame: shown[k] + delay) }
+        let lead = fps.pts(ofFrame: delay)
+        func videoPES(_ k: Int, start: Int64) -> [UInt8] {
+            let pts = start + displayTime(k), dts = start + decodeTime(k)
+            return pesBytes(streamID: 0xE0, pts: pts, dts: dts == pts ? nil : dts, payload: input.video[k].data, bounded: false)
         }
         func audioPES(_ frame: [UInt8], pts: Int64) -> [UInt8] {
             pesBytes(streamID: 0xBD, pts: pts, dts: nil, payload: frame, bounded: true)
         }
         // Packet counts don't depend on the timestamp values.
-        let videoCounts = input.video.map { (videoPES($0, pts: 0).count + 183) / 184 }
+        let videoCounts = input.video.indices.map { (videoPES($0, start: 0).count + 183) / 184 }
         let audioCounts = input.audio.map { (audioPES($0, pts: 0).count + 183) / 184 }
 
         var firstPTS = compositionPTS
@@ -138,11 +152,11 @@ enum M2TSMuxer {
         var audioTimes: [[Int64]] = []
         for _ in 0..<2 {
             videoTimes = justInTime(counts: videoCounts, deadlines: input.video.indices.map {
-                (firstPTS + fps.pts(ofFrame: $0) - decodeMargin90k) * 300
-            })
+                (firstPTS - lead + decodeTime($0) - decodeMargin90k) * 300
+            }, spacing: streamSpacing)
             audioTimes = justInTime(counts: audioCounts, deadlines: input.audio.indices.map {
                 (firstPTS + Int64($0) * ac3FrameTicks90k - decodeMargin90k) * 300
-            })
+            }, spacing: audioSpacing)
             let start = min(videoTimes.first?.first ?? earliest, audioTimes.first?.first ?? earliest)
             if start >= earliest { break }
             // Not enough lead time before the first frame: start everything later.
@@ -152,7 +166,7 @@ enum M2TSMuxer {
             compositionPTS = firstPTS
             menuSet.setCompositionPTS(firstPTS)
         }
-        let endPTS = firstPTS + fps.pts(ofFrame: input.video.count)
+        let endPTS = firstPTS - lead + fps.pts(ofFrame: input.video.count + delay)
         menuSet.setTimeouts(endPTS)
 
         // ---- Build the PES packets with final timestamps.
@@ -165,11 +179,11 @@ enum M2TSMuxer {
                                label: "menu segment \(i)"))
         }
         var videoPESIndex: [Int] = []
-        for (k, au) in input.video.enumerated() {
-            let pts = firstPTS + fps.pts(ofFrame: k)
+        for k in input.video.indices {
             videoPESIndex.append(pesList.count)
-            pesList.append(PES(stream: .video, pid: TransportStreamPIDs.video, bytes: videoPES(au, pts: pts),
-                               packetTimes: videoTimes[k], deadline: pts * 300, label: "video frame \(k)"))
+            pesList.append(PES(stream: .video, pid: TransportStreamPIDs.video, bytes: videoPES(k, start: firstPTS - lead),
+                               packetTimes: videoTimes[k], deadline: (firstPTS - lead + decodeTime(k)) * 300,
+                               label: "video frame \(k)"))
         }
         for (j, frame) in input.audio.enumerated() {
             let pts = firstPTS + Int64(j) * ac3FrameTicks90k
@@ -209,13 +223,15 @@ enum M2TSMuxer {
             previous = actual
         }
 
-        // ---- Check deadlines and find where each video frame starts.
+        // ---- Check deadlines and find where each video frame starts and ends.
         var lastArrival = [Int64](repeating: 0, count: pesList.count)
         var firstPacket = [Int](repeating: -1, count: pesList.count)
+        var lastPacket = firstPacket
         for (n, slot) in slots.enumerated() {
             if case .pes(let p, _) = slot.kind {
                 lastArrival[p] = max(lastArrival[p], slot.time)
                 if firstPacket[p] < 0 { firstPacket[p] = n }
+                lastPacket[p] = n
             }
         }
         for (p, pes) in pesList.enumerated() where lastArrival[p] > pes.deadline {
@@ -260,24 +276,44 @@ enum M2TSMuxer {
         let entries: [EntryPoint] = input.video.indices.compactMap { k in
             guard input.video[k].isKeyframe else { return nil }
             let p = videoPESIndex[k]
-            return EntryPoint(pts: firstPTS + fps.pts(ofFrame: k),
+            return EntryPoint(pts: firstPTS - lead + displayTime(k),
                               sourcePacket: firstPacket[p],
-                              byteLength: pesList[p].packetCount * 192)
+                              // Other streams' packets sent in between count.
+                              byteLength: (lastPacket[p] - firstPacket[p] + 1) * 192)
         }
         return Result(sourcePackets: out.count / 192, entryPoints: entries,
                       firstPTS: firstPTS, endPTS: endPTS)
     }
 
-    /// Latest packet times (27 MHz) that deliver each unit's packets at
-    /// `streamSpacing` and finish by its deadline, scheduled from the last
+    /// Which frame each access unit is on screen, from their decode order.
+    /// References are never more than one ahead (the encoder doesn't keep
+    /// B-frames as references), so each waits for the B-frames after it.
+    static func displayOrder(_ units: [AccessUnit]) -> [Int] {
+        var order = [Int](repeating: 0, count: units.count)
+        var next = 0
+        var waiting: Int?
+        for (k, unit) in units.enumerated() {
+            if unit.isReference {
+                if let w = waiting { order[w] = next; next += 1 }
+                waiting = k
+            } else {
+                order[k] = next; next += 1
+            }
+        }
+        if let w = waiting { order[w] = next }
+        return order
+    }
+
+    /// Latest packet times (27 MHz) that deliver each unit's packets
+    /// `spacing` apart and finish by its deadline, scheduled from the last
     /// unit backwards.
-    static func justInTime(counts: [Int], deadlines: [Int64]) -> [[Int64]] {
+    static func justInTime(counts: [Int], deadlines: [Int64], spacing: Int64) -> [[Int64]] {
         var result = [[Int64]](repeating: [], count: counts.count)
         var nextStart = Int64.max
         for k in counts.indices.reversed() {
-            let end = min(deadlines[k], nextStart == .max ? .max : nextStart - streamSpacing)
+            let end = min(deadlines[k], nextStart == .max ? .max : nextStart - spacing)
             let n = Int64(counts[k])
-            result[k] = (0..<counts[k]).map { end - (n - 1 - Int64($0)) * streamSpacing }
+            result[k] = (0..<counts[k]).map { end - (n - 1 - Int64($0)) * spacing }
             nextStart = result[k].first ?? end
         }
         return result
@@ -417,31 +453,38 @@ enum M2TSMuxer {
 
     /// Splits an Annex B H.264 stream into access units at each access
     /// unit delimiter (x264 writes one per frame with `aud=1`). An access
-    /// unit holding an IDR slice is a keyframe.
+    /// unit holding an IDR slice is a keyframe; one whose slices have
+    /// nal_ref_idc 0 is a B-frame nothing refers to.
     static func accessUnits(h264 data: Data) -> [AccessUnit] {
         let b = [UInt8](data)
-        var starts: [(offset: Int, type: Int)] = []
+        var starts: [(offset: Int, header: UInt8)] = []
         var i = 0
         while i + 3 < b.count {
             if b[i] == 0 && b[i + 1] == 0 && b[i + 2] == 1 {
                 let offset = (i > 0 && b[i - 1] == 0) ? i - 1 : i
-                starts.append((offset, Int(b[i + 3] & 0x1F)))
+                starts.append((offset, b[i + 3]))
                 i += 3
             } else {
                 i += 1
             }
         }
         var units: [AccessUnit] = []
-        var current: (start: Int, key: Bool)?
+        var current: (start: Int, key: Bool, reference: Bool)?
+        func close(at end: Int) {
+            guard let c = current else { return }
+            units.append(AccessUnit(data: Array(b[c.start..<end]), isKeyframe: c.key, isReference: c.reference))
+        }
         for s in starts {
-            if s.type == 9 {
-                if let c = current { units.append(AccessUnit(data: Array(b[c.start..<s.offset]), isKeyframe: c.key)) }
-                current = (s.offset, false)
-            } else if s.type == 5 {
-                current?.key = true
+            switch s.header & 0x1F {
+            case 9:
+                close(at: s.offset)
+                current = (s.offset, false, true)
+            case 5: current?.key = true
+            case 1: current?.reference = s.header & 0x60 != 0
+            default: break
             }
         }
-        if let c = current { units.append(AccessUnit(data: Array(b[c.start...]), isKeyframe: c.key)) }
+        close(at: b.count)
         return units
     }
 

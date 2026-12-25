@@ -174,10 +174,10 @@ final class UDFImageWriter {
     /// The files Lacquer writes for a film with a menu of `menuPages` pages
     /// (tsMuxeR's film files plus, per page, a clip, its CLPI and MPLS and
     /// their backups).
-    static func menuDiscPaths(menuPages: Int) -> [String] {
+    static func menuDiscPaths(menuPages: Int, extras: Int = 0) -> [String] {
         var paths = ["BDMV/index.bdmv", "BDMV/MovieObject.bdmv",
                      "BDMV/BACKUP/index.bdmv", "BDMV/BACKUP/MovieObject.bdmv"]
-        for clip in [0] + (0..<max(0, menuPages)).map({ 1000 + $0 }) {
+        for clip in Array(0...max(0, extras)) + (0..<max(0, menuPages)).map({ 1000 + $0 }) {
             let n = String(format: "%05d", clip)
             paths += ["BDMV/STREAM/\(n).m2ts", "BDMV/CLIPINF/\(n).clpi", "BDMV/PLAYLIST/\(n).mpls",
                       "BDMV/BACKUP/CLIPINF/\(n).clpi", "BDMV/BACKUP/PLAYLIST/\(n).mpls"]
@@ -186,13 +186,14 @@ final class UDFImageWriter {
     }
 
     /// Pre-flight for a menu disc as an ISO: throws if a menu of
-    /// `menuPages` pages couldn't be imaged. Cheap; call before encoding.
+    /// `menuPages` pages and `extras` extras couldn't be imaged. Cheap; call
+    /// before encoding.
     @discardableResult
-    static func checkLayout(menuPages: Int) throws -> Layout {
+    static func checkLayout(menuPages: Int, extras: Int = 0) throws -> Layout {
         guard menuPages >= 0, menuPages <= 1000 else {
             throw WriteError.tooManyEntries("\(menuPages) menu pages (1000 at most)")
         }
-        return try plan(paths: menuDiscPaths(menuPages: menuPages))
+        return try plan(paths: menuDiscPaths(menuPages: menuPages, extras: extras))
     }
 
     /// Writes `folder` (holding BDMV/ and CERTIFICATE/) as a UDF 2.50 image,
@@ -261,8 +262,10 @@ final class UDFImageWriter {
         }
         let layout = try plan(paths: files)
 
+        // Without the disc's name in it, which can already be as long as a
+        // file name may be.
         let temp = iso.deletingLastPathComponent()
-            .appendingPathComponent(".\(iso.lastPathComponent).partial-\(UUID().uuidString)")
+            .appendingPathComponent(".lacquer-\(UUID().uuidString).partial")
         do {
             let writer = try UDFImageWriter(url: temp, header: header, diskSize: total,
                                             metadataSectors: layout.metadataSectors,

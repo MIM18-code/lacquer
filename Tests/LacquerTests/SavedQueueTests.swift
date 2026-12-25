@@ -48,6 +48,24 @@ final class SavedQueueTests: XCTestCase {
         XCTAssertNil(restored.subtitleURL)
     }
 
+    func testAnExtraKeepsItsSoundtrackWhileItsFileHasIt() throws {
+        var extra = DiscExtra(url: URL(fileURLWithPath: "/Films/Trailer.mov"), mediaInfo: sixMonoInfo(), name: "Trailer", frame: 4)
+        extra.audioSource = .discrete([1, 2], .smpte)
+        let saved = try JSONDecoder().decode(SavedExtra.self, from: JSONEncoder().encode(SavedExtra(extra)))
+        let back = saved.restored(with: sixMonoInfo())
+        XCTAssertEqual(back.url, extra.url)
+        XCTAssertEqual(back.name, "Trailer")
+        XCTAssertEqual(back.frame, 4)
+        XCTAssertEqual(back.audioSource, .discrete([1, 2], .smpte))
+
+        let reexport = MediaInfo(duration: 600, width: 1920, height: 1080, videoCodec: "prores", frameRate: 24,
+                                 audioStreams: [stream(1, ch: 6, layout: "5.1")], sourceIsInterlaced: false)
+        XCTAssertEqual(saved.restored(with: reexport).audioSource, AudioStreamPicker.bestSource(for: reexport))
+        // Saved by a version that didn't keep it.
+        let old = try JSONDecoder().decode(SavedExtra.self, from: Data(#"{"path":"/Films/Trailer.mov","name":"Trailer"}"#.utf8))
+        XCTAssertEqual(old.restored(with: sixMonoInfo()).audioSource, AudioStreamPicker.bestSource(for: sixMonoInfo()))
+    }
+
     func testDoneIsSkippedAndRunningComesBackPending() {
         var job = EncodeJob(inputURL: URL(fileURLWithPath: "/Films/A.mov"), mediaInfo: sixMonoInfo())
         job.status = .done
@@ -104,6 +122,17 @@ final class SavedQueueTests: XCTestCase {
         menu.title = "First Cut"
         menu.style = .typographic
         before.setMenu(menu, for: before.jobs[0].id)
+        let trailer = dir.appendingPathComponent("Trailer.mov")
+        try await ProcessRunner.run(ffmpeg, arguments: [
+            "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=2",
+            "-f", "lavfi", "-i", "sine=duration=2", "-map", "0", "-map", "1", "-map", "1",
+            "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "pcm_s16le", trailer.path
+        ])
+        await before.addExtras([trailer], to: before.jobs[0].id)
+        var extras = before.jobs[0].extras
+        XCTAssertEqual(extras.first?.audioSource, .discrete([1, 2], .smpte))
+        extras[0].audioSource = .stream(2)
+        before.setExtras(extras, for: before.jobs[0].id)
         before.saveQueueNow()
 
         let after = EncodeCoordinator(defaults: defaults, queueFile: queueFile)
@@ -112,6 +141,7 @@ final class SavedQueueTests: XCTestCase {
         XCTAssertEqual(after.jobs.map(\.inputURL.lastPathComponent), ["First Cut.mov", "Second Cut.mov"])
         XCTAssertEqual(after.jobs.first?.menu, menu)
         XCTAssertNil(after.jobs.last?.menu)
+        XCTAssertEqual(after.jobs.first?.extras.map(\.audioSource), [.stream(2)], "the chosen soundtrack")
         XCTAssertNil(after.errorMessage)
 
         // A master that's gone is reported once, and the rest still restore.

@@ -1,7 +1,4 @@
-import CoreGraphics
 import Foundation
-import ImageIO
-import UniformTypeIdentifiers
 
 /// Adds HDMV menus to a BDMV folder tsMuxeR has already written with the
 /// film as playlist 00000. tsMuxeR keeps the film's clip, chapters, audio
@@ -13,19 +10,31 @@ import UniformTypeIdentifiers
 /// - Movie object 0 is the film (title 1). It plays 00000.mpls from the
 ///   chapter mark in GPR0 (0 = the start), with subtitles shown if GPR2 is 1,
 ///   and goes back to the first menu page when the film ends.
+/// - A title moves GPR0 or GPR3 to GPR1 and clears it before it plays.
+///   Registers last until the disc comes out, so the player's own title
+///   search would otherwise repeat what the last button asked for.
 /// - Movie object 1 + p selects page p's default button, then plays its
 ///   playlist (01000 + p) in a loop. The page's IG composition names no
 ///   default button, so the player uses that stored selection, and a loop
 ///   restart keeps whatever the viewer had selected.
-/// - First Playback and Top Menu both run the first page's object.
-/// - Buttons set GPR0/GPR2 and jump to title 1, or jump to another page's
-///   object. Button commands can't change playlists themselves.
+/// - Movie object 1 + pages + n is extra n (title 2 + n). It plays playlist
+///   00001 + n, then shows the page it was started from again, on the button
+///   that started it. GPR3 says which button that was: the k-th of the
+///   extra's buttons, counted from 1 through the pages in order. Anything
+///   else (the player's own title search) goes to the first page.
+/// - First Playback and Top Menu both run the first page's object, also
+///   while an extra plays.
+/// - Buttons set GPR0/GPR2/GPR3 and jump to a title, or jump to another
+///   page's object. Button commands can't change playlists themselves.
 struct HDMVMenuAuthor {
     let ffmpeg: URL
 
     static let filmPlaylist = 0
     static let chapterRegister = 0
+    /// What the title now playing was asked for: its chapter or caller.
+    static let takenRegister = 1
     static let subtitleRegister = 2
+    static let callerRegister = 3
     /// 1080p23.976: every BD player supports it, whatever the film's format.
     static let menuFrameRate = M2TSMuxer.FrameRate(numerator: 24000, denominator: 1001)
     static let menuLanguage = "eng"
@@ -35,6 +44,10 @@ struct HDMVMenuAuthor {
     /// 45 kHz times far from overflow.
     static let maxLoopSeconds: Double = 600
 
+    /// Extras take the numbers between the film and the menu pages.
+    /// With the film they make 999 titles, the most a disc can have.
+    static let maxExtras = 998
+    static func extraPlaylist(_ extra: Int) -> Int { 1 + extra }
     static func menuPlaylist(page: Int) -> Int { 1000 + page }
     static func menuObject(page: Int) -> Int { 1 + page }
     static func clipName(_ number: Int) -> String { String(format: "%05d", number) }
@@ -62,7 +75,22 @@ struct HDMVMenuAuthor {
         var neighbours: [[[Int]]]
     }
 
-    static func navigation(for menu: DiscMenu, film: PlaylistSummary) throws -> Navigation {
+    /// Shows a page with `button` selected, over and over unless the menu is
+    /// a still. `line` is where the commands sit in their movie object.
+    private static func show(page: Int, button: Int, loops: Bool, at line: Int = 0) -> [NavCommand] {
+        [.setButtonPage(button: button, page: 0), .playPlaylist(menuPlaylist(page: page))]
+            + (loops ? [.goto(line + 1)] : [])
+    }
+
+    /// Moves what a button asked for into `takenRegister`, and forgets it.
+    private static func take(_ register: Int) -> [NavCommand] {
+        [.move(register: takenRegister, from: register), .move(register: register, value: 0)]
+    }
+
+    static func navigation(for menu: DiscMenu, film: PlaylistSummary, extras: Int = 0) throws -> Navigation {
+        guard (0...maxExtras).contains(extras) else {
+            throw MenuError.invalid("the disc has \(extras) extras, and \(maxExtras) is the most")
+        }
         guard !menu.pages.isEmpty else { throw MenuError.invalid("it has no pages") }
         guard menu.pages.count <= 1000 else { throw MenuError.invalid("it has more than 1000 pages") }
         // loopSeconds <= 0 means a still menu; anything else must be a
@@ -74,6 +102,8 @@ struct HDMVMenuAuthor {
             throw MenuError.invalid("first page \(menu.firstPage + 1) doesn't exist")
         }
         let first = menuObject(page: menu.firstPage)
+        /// [extra] → the buttons that play it.
+        var callers = [[(page: Int, button: Int)]](repeating: [], count: extras)
 
         var film0: [NavCommand] = []
         if film.subtitleStreams > 0 {
@@ -81,10 +111,11 @@ struct HDMVMenuAuthor {
                       .ifEqual(register: subtitleRegister, value: 1),
                       .setSubtitleStream(1, displayed: true)]
         }
+        film0 += take(chapterRegister)
         let k = film0.count
-        film0 += [.ifEqual(register: chapterRegister, value: 0),
+        film0 += [.ifEqual(register: takenRegister, value: 0),
                   .goto(k + 4),
-                  .playPlaylist(filmPlaylist, markInRegister: chapterRegister),
+                  .playPlaylist(filmPlaylist, markInRegister: takenRegister),
                   .goto(k + 5),
                   .playPlaylist(filmPlaylist),
                   .jumpObject(first)]
@@ -97,10 +128,8 @@ struct HDMVMenuAuthor {
             guard page.buttons.indices.contains(page.defaultButton) else {
                 throw MenuError.invalid("page \(p + 1)'s default button doesn't exist")
             }
-            var pageObject: [NavCommand] = [.setButtonPage(button: page.defaultButton, page: 0),
-                                            .playPlaylist(menuPlaylist(page: p))]
-            if menu.loopSeconds > 0 { pageObject.append(.goto(1)) }
-            objects.append(MovieObject(commands: pageObject))
+            objects.append(MovieObject(commands: show(page: p, button: page.defaultButton,
+                                                      loops: menu.loopSeconds > 0)))
             var pageCommands: [[NavCommand]] = []
             var pageNeighbours: [[Int]] = []
             for (b, button) in page.buttons.enumerated() {
@@ -132,15 +161,70 @@ struct HDMVMenuAuthor {
                         throw MenuError.invalid("\(where_) switches subtitles, but the film has none")
                     }
                     pageCommands.append([.move(register: subtitleRegister, value: on ? 1 : 0), .selectButton(b)])
+                case .playExtra(let n):
+                    guard callers.indices.contains(n) else {
+                        throw MenuError.invalid("\(where_) plays extra \(n + 1), which isn't on the disc")
+                    }
+                    callers[n].append((p, b))
+                    pageCommands.append([.move(register: callerRegister, value: callers[n].count), .jumpTitle(2 + n)])
                 }
             }
             commands.append(pageCommands)
             neighbours.append(pageNeighbours)
         }
+        var titles = [IndexTable.Entry(movieObject: 0, interactive: false)]
+        for (n, buttons) in callers.enumerated() {
+            var play = take(callerRegister) + [.playPlaylist(extraPlaylist(n))]
+            var back: [NavCommand] = []
+            let backStart = play.count + 2 * buttons.count + 1
+            for (k, caller) in buttons.enumerated() {
+                let line = backStart + back.count
+                play += [.ifEqual(register: takenRegister, value: k + 1), .goto(line)]
+                // Also with a still menu, which would otherwise run on into
+                // the next caller's page if a player ever left the still.
+                back += show(page: caller.page, button: caller.button, loops: true, at: line)
+            }
+            titles.append(IndexTable.Entry(movieObject: objects.count, interactive: false))
+            objects.append(MovieObject(commands: play + [.jumpObject(first)] + back))
+        }
         let menuEntry = IndexTable.Entry(movieObject: first, interactive: true)
-        let index = IndexTable(firstPlayback: menuEntry, topMenu: menuEntry,
-                               titles: [IndexTable.Entry(movieObject: 0, interactive: false)])
+        let index = IndexTable(firstPlayback: menuEntry, topMenu: menuEntry, titles: titles)
         return Navigation(objects: objects, index: index, buttonCommands: commands, neighbours: neighbours)
+    }
+
+    // MARK: - Checking
+
+    /// Throws whatever `author` would, before the encode instead of after it.
+    /// Every page's graphics are built, and the background and the sound are
+    /// each made for a second.
+    func check(_ menu: DiscMenu, film: PlaylistSummary, extras: Int, workDir: URL, logger: RunLogger? = nil) async throws {
+        let nav = try Self.navigation(for: menu, film: film, extras: extras)
+        for p in menu.pages.indices {
+            try Task.checkCancellation()
+            _ = try Self.graphics(of: menu, page: p, nav: nav)
+        }
+        let maker = MenuClip(ffmpeg: ffmpeg, workDir: workDir, logger: logger)
+        let sources = MenuSourceCache(ffmpeg: ffmpeg)
+        if let sound = menu.sound {
+            _ = try await maker.decode(sound, menu: menu.pages, seconds: 1, sources: sources)
+        }
+        // Pages that share a background differ only in what's drawn over it.
+        var tried = Set<URL>()
+        for page in menu.pages {
+            guard let motion = page.motion, tried.insert(motion.source).inserted else { continue }
+            try await maker.render(page, frames: 24, name: "menu-check", sources: sources, output: ["-f", "null", "-"])
+        }
+    }
+
+    /// A page's buttons as the player draws and runs them.
+    private static func graphics(of menu: DiscMenu, page p: Int, nav: Navigation) throws -> IGDisplaySet {
+        let buttons = menu.pages[p].buttons.enumerated().map { b, button in
+            let links = nav.neighbours[p][b]
+            return IGSEncoder.Button(rect: button.rect, normal: button.normal, selected: button.selected,
+                                     activated: button.activated, up: links[0], down: links[1],
+                                     left: links[2], right: links[3], commands: nav.buttonCommands[p][b])
+        }
+        return try IGSEncoder.displaySet(buttons: buttons, defaultButton: nil)
     }
 
     // MARK: - Authoring
@@ -151,9 +235,9 @@ struct HDMVMenuAuthor {
     /// CLI writes it next to the disc as `<name>.menu.json`.
     struct MenuMap: Codable, Equatable {
         struct Action: Codable, Equatable {
-            /// playFilm, playChapter, goToPage or setSubtitles.
+            /// playFilm, playChapter, goToPage, setSubtitles or playExtra.
             var type: String
-            /// Chapter index, page index, or 1/0 for subtitles on/off.
+            /// Chapter, page or extra index, or 1/0 for subtitles on/off.
             var value: Int?
         }
 
@@ -180,12 +264,20 @@ struct HDMVMenuAuthor {
             var buttons: [Button]
         }
 
+        /// Title 2 + its place in the list.
+        struct Extra: Codable, Equatable {
+            var playlist: Int
+            var name: String
+            var duration: Double
+        }
+
         var filmPlaylist: Int
         var firstPage: Int
         var loops: Bool
         var filmSubtitles: Bool
-        /// Seconds; the pipeline fills these in.
+        /// Seconds; the pipeline fills these and the extras in.
         var chapters: [Double] = []
+        var extras: [Extra] = []
         var pages: [Page]
 
         static func action(_ a: MenuAction) -> Action {
@@ -194,6 +286,7 @@ struct HDMVMenuAuthor {
             case .playChapter(let n): return Action(type: "playChapter", value: n)
             case .goToPage(let p): return Action(type: "goToPage", value: p)
             case .setSubtitles(let on): return Action(type: "setSubtitles", value: on ? 1 : 0)
+            case .playExtra(let n): return Action(type: "playExtra", value: n)
             }
         }
 
@@ -207,14 +300,14 @@ struct HDMVMenuAuthor {
     /// `root` is the disc folder (holding BDMV/). `workDir` takes the
     /// intermediate PNG, H.264 and AC-3 files.
     @discardableResult
-    func author(_ menu: DiscMenu, disc root: URL, workDir: URL, logger: RunLogger? = nil,
+    func author(_ menu: DiscMenu, disc root: URL, workDir: URL, extras: Int = 0, logger: RunLogger? = nil,
                 onLog: (@Sendable (String) -> Void)? = nil) async throws -> MenuMap {
         let fm = FileManager.default
         let bdmv = root.appendingPathComponent("BDMV")
         let filmMPLS = bdmv.appendingPathComponent("PLAYLIST/\(Self.clipName(Self.filmPlaylist)).mpls")
         guard let mplsData = try? Data(contentsOf: filmMPLS) else { throw MenuError.missingFilm(filmMPLS) }
         let film = try PlaylistSummary(mpls: mplsData)
-        let nav = try Self.navigation(for: menu, film: film)
+        let nav = try Self.navigation(for: menu, film: film, extras: extras)
         logger?.write("Menu: \(menu.pages.count) page(s), film has \(film.markCount) chapter mark(s), \(film.subtitleStreams) subtitle stream(s)")
 
         for dir in ["STREAM", "CLIPINF", "PLAYLIST", "BACKUP/CLIPINF", "BACKUP/PLAYLIST"] {
@@ -222,40 +315,30 @@ struct HDMVMenuAuthor {
         }
 
         let loops = menu.loopSeconds > 0
-        let frames = loops
-            ? max(24, Int((menu.loopSeconds * 24000 / 1001).rounded()))
-            : 24
-        let seconds = Double(frames) * 1001 / 24000
-        let silence = workDir.appendingPathComponent("menu-silence.ac3")
-        try await runFFmpeg([
-            "-hide_banner", "-y", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
-            "-t", String(format: "%.3f", seconds + 0.1),
-            "-c:a", "ac3", "-b:a", "192k", "-f", "ac3", silence.path
-        ], name: "ffmpeg menu silence", logger: logger)
+        let maker = MenuClip(ffmpeg: ffmpeg, workDir: workDir, logger: logger)
+        let sources = MenuSourceCache(ffmpeg: ffmpeg)
+        let frames = MenuClip.frames(loopSeconds: menu.loopSeconds)
+        let seconds = MenuClip.seconds(frames: frames)
+        var sound: MenuClip.Sound?
+        if let wanted = menu.sound {
+            sound = try await maker.decode(wanted, menu: menu.pages, seconds: seconds, sources: sources)
+        }
+        let audioFrames = try await maker.ac3(sound, seconds: seconds)
         var map = MenuMap(filmPlaylist: Self.filmPlaylist, firstPage: menu.firstPage, loops: loops,
                           filmSubtitles: film.subtitleStreams > 0, pages: [])
-        let allAudio = M2TSMuxer.ac3Frames(try Data(contentsOf: silence))
-        let audioFrames = Array(allAudio.prefix(Int((seconds * 48000 / 1536).rounded(.up))))
 
         for (p, page) in menu.pages.enumerated() {
             try Task.checkCancellation()
             let number = Self.menuPlaylist(page: p)
             let name = Self.clipName(number)
 
-            let png = workDir.appendingPathComponent("menu-\(p).png")
-            try Self.writePNG(page.background, to: png)
             let h264 = workDir.appendingPathComponent("menu-\(p).h264")
-            try await runFFmpeg(Self.backgroundArguments(png: png, frames: frames, output: h264),
-                                name: "ffmpeg menu page \(p + 1)", logger: logger)
+            try await maker.render(page, frames: frames, name: "menu-\(p)", sources: sources,
+                                  output: MenuClip.discVideo(moving: page.motion != nil, to: h264))
             let units = M2TSMuxer.accessUnits(h264: try Data(contentsOf: h264))
+            guard units.count == frames else { throw MenuClipError.shortClip(frames: units.count, wanted: frames) }
 
-            let buttons = page.buttons.enumerated().map { b, button in
-                let links = nav.neighbours[p][b]
-                return IGSEncoder.Button(rect: button.rect, normal: button.normal, selected: button.selected,
-                                         activated: button.activated, up: links[0], down: links[1],
-                                         left: links[2], right: links[3], commands: nav.buttonCommands[p][b])
-            }
-            let display = try IGSEncoder.displaySet(buttons: buttons, defaultButton: nil)
+            let display = try Self.graphics(of: menu, page: p, nav: nav)
             map.pages.append(MenuMap.Page(
                 playlist: number, defaultButton: page.defaultButton, paletteSize: display.paletteSize,
                 graphicsBytes: display.codedBytes,
@@ -281,7 +364,7 @@ struct HDMVMenuAuthor {
                                     marks: [muxed.firstPTS / 2])
             try write(ClipInfoWriter.data(clip), bdmv, "CLIPINF/\(name).clpi")
             try write(PlaylistWriter.data(playlist), bdmv, "PLAYLIST/\(name).mpls")
-            logger?.write("Menu page \(p + 1): \(page.buttons.count) buttons, \(display.paletteSize) colours, \(display.codedBytes / 1024) KB of graphics, \(units.count) frames, \(muxed.sourcePackets) packets → STREAM/\(name).m2ts")
+            logger?.write("Menu page \(p + 1): \(page.buttons.count) buttons, \(display.paletteSize) colors, \(display.codedBytes / 1024) KB of graphics, \(units.count) frames, \(muxed.sourcePackets) packets → STREAM/\(name).m2ts")
             onLog?("  ✓ menu page \(p + 1)")
         }
 
@@ -300,49 +383,5 @@ struct HDMVMenuAuthor {
     private func write(_ data: Data, _ bdmv: URL, _ path: String) throws {
         try data.write(to: bdmv.appendingPathComponent(path))
         try data.write(to: bdmv.appendingPathComponent("BACKUP/" + path))
-    }
-
-    /// ffmpeg arguments for a still background: 1080p23.976 H.264 that meets
-    /// the Blu-ray constraints (level 4.1, four slices, HRD, AUDs, SPS/PPS
-    /// on every IDR, one-second GOPs). No B-frames, so decode order is
-    /// display order and every frame's DTS equals its PTS.
-    static func backgroundArguments(png: URL, frames: Int, output: URL) -> [String] {
-        let x264 = [
-            "bluray-compat=1", "level=4.1", "keyint=24", "min-keyint=24", "scenecut=0",
-            "bframes=0", "ref=1", "aud=1", "nal-hrd=vbr", "repeat-headers=1",
-            "colorprim=bt709", "transfer=bt709", "colormatrix=bt709", "slices=4"
-        ].joined(separator: ":")
-        return [
-            "-hide_banner", "-y",
-            "-loop", "1", "-framerate", "24000/1001", "-i", png.path,
-            "-frames:v", "\(frames)",
-            "-vf", "scale=1920:1080:out_color_matrix=bt709:out_range=tv,format=yuv420p",
-            "-c:v", "libx264", "-preset", "medium", "-tune", "stillimage",
-            "-profile:v", "high", "-level:v", "4.1",
-            "-crf", "16", "-maxrate", "15000k", "-bufsize", "15000k",
-            "-x264-params", x264,
-            "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
-            "-f", "h264", output.path
-        ]
-    }
-
-    static func writePNG(_ image: CGImage, to url: URL) throws {
-        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
-            throw MenuError.invalid("can't write \(url.lastPathComponent)")
-        }
-        CGImageDestinationAddImage(dest, image, nil)
-        guard CGImageDestinationFinalize(dest) else { throw MenuError.invalid("can't write \(url.lastPathComponent)") }
-    }
-
-    private func runFFmpeg(_ args: [String], name: String, logger: RunLogger?) async throws {
-        let recorder = logger?.beginSubprocess(name: name, executable: ffmpeg, arguments: args)
-        do {
-            let result = try await ProcessRunner.run(ffmpeg, arguments: args,
-                                                     onStderrLine: { recorder?.recordStderr($0) })
-            recorder?.finish(exitCode: result.exitCode)
-        } catch {
-            recorder?.finish(exitCode: -1)
-            throw error
-        }
     }
 }

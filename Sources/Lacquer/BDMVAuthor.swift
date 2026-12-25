@@ -55,6 +55,8 @@ struct BDMVAuthor {
 
     /// Produce a full BDMV folder tree. `chapters` is a list of timestamps in
     /// seconds from the start; empty means auto-play with no skip points.
+    /// `number` names the clip and playlist: 0 for the film (00000), and an
+    /// extra's own number for a folder that `moveTitle` then takes apart.
     func authorBDMV(
         videoH264: URL,
         audioAC3: URL,
@@ -62,6 +64,7 @@ struct BDMVAuthor {
         videoWidth: Int,
         videoHeight: Int,
         outputFolder: URL,
+        number: Int = 0,
         chapters: [Double] = [],
         subtitle: SubtitleTrack? = nil,
         languageCode: String = "eng",
@@ -90,6 +93,7 @@ struct BDMVAuthor {
             metaParentDir: outputFolder,
             outputTarget: outputFolder,
             bluRayMode: true,
+            number: number,
             logger: logger,
             subprocessName: "tsMuxeR (BDMV folder)"
         )
@@ -121,6 +125,18 @@ struct BDMVAuthor {
         let certDir = outputFolder.appendingPathComponent("CERTIFICATE")
         if !fm.fileExists(atPath: certDir.path) {
             try? fm.createDirectory(at: certDir, withIntermediateDirectories: true)
+        }
+    }
+
+    /// Moves a title out of the folder it was muxed into on its own and onto
+    /// the disc. Its index.bdmv and MovieObject.bdmv stay behind: the menu
+    /// author writes the disc's.
+    static func moveTitle(_ number: Int, from folder: URL, to disc: URL) throws {
+        let name = String(format: "%05d", number)
+        for path in ["STREAM/\(name).m2ts", "CLIPINF/\(name).clpi", "PLAYLIST/\(name).mpls",
+                     "BACKUP/CLIPINF/\(name).clpi", "BACKUP/PLAYLIST/\(name).mpls"] {
+            try FileManager.default.moveItem(at: folder.appendingPathComponent("BDMV/" + path),
+                                             to: disc.appendingPathComponent("BDMV/" + path))
         }
     }
 
@@ -248,6 +264,7 @@ struct BDMVAuthor {
         metaParentDir: URL,
         outputTarget: URL,
         bluRayMode: Bool,
+        number: Int = 0,
         discLabel: String? = nil,
         logger: RunLogger?,
         subprocessName: String
@@ -264,6 +281,7 @@ struct BDMVAuthor {
             subtitle: subtitle,
             language: languageCode,
             bluRayMode: bluRayMode,
+            number: number,
             discLabel: discLabel
         )
         try metaText.write(to: metaURL, atomically: true, encoding: .utf8)
@@ -302,6 +320,7 @@ struct BDMVAuthor {
         subtitle: SubtitleTrack?,
         language: String,
         bluRayMode: Bool,
+        number: Int = 0,
         discLabel: String? = nil
     ) -> String {
         // In `--blu-ray` mode tsMuxeR assigns the standard Blu-ray PIDs
@@ -329,8 +348,15 @@ struct BDMVAuthor {
         if let discLabel, !discLabel.isEmpty {
             muxOpts += " --label=\"\(discLabel)\""
         }
+        if number > 0 {
+            muxOpts += " --mplsOffset=\(number) --m2tsOffset=\(number)"
+        }
         if !chapters.isEmpty && bluRayMode {
-            let formatted = chapters.map { Self.formatChapterTime($0) }.joined(separator: ";")
+            // tsMuxeR turns the time into 45 kHz ticks and rounds down, so
+            // about one time in twelve lands a tick early (1.001 s becomes
+            // 45044, not 45045) and players then start at the keyframe
+            // before the chapter. Ten microseconds more absorbs that.
+            let formatted = chapters.map { Self.formatChapterTime($0) + "01" }.joined(separator: ";")
             muxOpts += " --custom-chapters=\(formatted)"
         }
         var lines = [

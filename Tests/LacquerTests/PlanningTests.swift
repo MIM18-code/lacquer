@@ -13,6 +13,27 @@ final class StandardTests: XCTestCase {
         XCTAssertEqual(VideoStandard.suggested(forFrameRate: 12.5, interlaced: false), .p1080_2398)
     }
 
+    func testARateThatAveragesNearAnotherIsThatRate() {
+        // Phones and screen recorders leave frames out, so 30 comes out as 29.5.
+        for fps in [29.5, 29.7, 30.02, 58.9, 60.1] {
+            XCTAssertEqual(VideoStandard.suggested(forFrameRate: fps, interlaced: false), .i1080_2997, "\(fps)")
+        }
+        XCTAssertEqual(VideoStandard.suggested(forFrameRate: 23.7, interlaced: false), .p1080_2398)
+        XCTAssertEqual(VideoStandard.suggested(forFrameRate: 24.9, interlaced: false), .i1080_25)
+        // Between rates it isn't any of them.
+        XCTAssertEqual(VideoStandard.suggested(forFrameRate: 27.5, interlaced: false), .p1080_2398)
+        XCTAssertEqual(VideoStandard.suggested(forFrameRate: 35, interlaced: false), .p1080_2398)
+    }
+
+    func testANearRateIsANoteNotAWarning() {
+        func note(_ fps: Double) -> RateNote? { VideoStandard.i1080_2997.rateNote(sourceFrameRate: fps, sourceInterlaced: false) }
+        XCTAssertEqual(note(29.5), .minor("29.5 fps on average, so about 2% of frames are repeated to make 1080i29.97."))
+        XCTAssertEqual(note(30.02), .minor("30.02 fps on average, so about 1% of frames are dropped to make 1080i29.97."))
+        XCTAssertEqual(note(30), .minor("30 fps source on 1080i29.97: one frame dropped every 33 s."))
+        XCTAssertEqual(note(59), .minor("59 fps on average, so about 2% of frames are repeated to make 1080i29.97."))
+        guard case .major? = note(27.5) else { return XCTFail("27.5 isn't near 29.97") }
+    }
+
     func testRateNotes() {
         let ntsc = 30000.0 / 1001
         XCTAssertNil(VideoStandard.p1080_2398.rateNote(sourceFrameRate: 24000.0 / 1001, sourceInterlaced: false))
@@ -180,6 +201,49 @@ final class PlanTests: XCTestCase {
     }
 }
 
+/// A file whose sound runs on after the last frame.
+final class PictureLengthTests: XCTestCase {
+    private func probe(_ video: [String: Any], chapters: [[String: Any]] = []) throws -> MediaInfo {
+        var stream: [String: Any] = ["index": 0, "codec_type": "video", "codec_name": "prores", "width": 1920, "height": 1080,
+                                     "avg_frame_rate": "24/1"]
+        stream.merge(video) { $1 }
+        return try MediaProbe(ffprobe: URL(fileURLWithPath: "/ffprobe")).parse([
+            "format": ["duration": "700.0"], "chapters": chapters,
+            "streams": [stream, ["index": 1, "codec_type": "audio", "codec_name": "aac", "channels": 2, "duration": "700.0"]]
+        ])
+    }
+
+    func testThePictureEndsWhereTheFileSaysItDoes() throws {
+        XCTAssertEqual(try probe(["duration": "600.0"]).pictureDuration, 600)
+        // Matroska gives the stream's end, not its length.
+        XCTAssertEqual(try probe(["start_time": "0.500", "tags": ["DURATION": "00:10:00.500000000"]]).pictureDuration, 600)
+        XCTAssertEqual(try probe([:]).pictureDuration, 700)
+        // Rounding can make the picture a hair longer than the file.
+        XCTAssertEqual(try probe(["duration": "700.04"]).pictureDuration, 700)
+    }
+
+    func testChaptersStopAtTheEndOfThePicture() throws {
+        let info = try probe(["duration": "600.0"], chapters: [
+            ["start_time": "0.0", "tags": ["title": "Opening"]], ["start_time": "400.0"], ["start_time": "650.0", "tags": ["title": "Black"]]
+        ])
+        XCTAssertEqual(info.chapters.map(\.time), [0, 400])
+
+        var job = EncodeJob(inputURL: URL(fileURLWithPath: "/Films/Night Ferry.mov"), mediaInfo: info)
+        var settings = EncodeSettings()
+        settings.chapters.mode = .custom
+        settings.chapters.customText = "3:00, 9:58, 10:30, 11:30"
+        func planned() -> [Double] { EncodePlan.make(EncodeRequest(job: job, settings: settings), capabilities: .none).chapterTimes }
+        XCTAssertEqual(job.resolvedChapters(with: settings).map(\.time), [0, 180, 598])
+        XCTAssertEqual(planned(), [0, 180, 598])
+        settings.chapters.mode = .auto5
+        XCTAssertEqual(planned(), [0, 300])
+        job.chapters = [DiscChapter(time: 0), DiscChapter(time: 500), DiscChapter(time: 650)]
+        XCTAssertEqual(planned(), [0, 500])
+        // The sound still plays to its end, so the disc is planned for all of it.
+        XCTAssertEqual(info.duration, 700)
+    }
+}
+
 final class NamingAndTextTests: XCTestCase {
     func testOutputNameDropsQuotes() {
         XCTAssertEqual(OutputNaming.sanitizedBase("My \"Film\""), "My 'Film'")
@@ -223,7 +287,7 @@ final class NamingAndTextTests: XCTestCase {
         let iso = author.metaFile(video: URL(fileURLWithPath: "/v.h264"), audio: URL(fileURLWithPath: "/a.ac3"),
                                   frameRate: 24, videoWidth: 1920, videoHeight: 1080, chapters: [0, 300],
                                   subtitle: nil, language: "eng", bluRayMode: true, discLabel: "MY_FILM")
-        XCTAssertTrue(iso.hasPrefix("MUXOPT --blu-ray --vbr --vbv-len=500 --label=\"MY_FILM\" --custom-chapters=00:00:00.000;00:05:00.000"), iso)
+        XCTAssertTrue(iso.hasPrefix("MUXOPT --blu-ray --vbr --vbv-len=500 --label=\"MY_FILM\" --custom-chapters=00:00:00.00001;00:05:00.00001"), iso)
         let m2ts = author.metaFile(video: URL(fileURLWithPath: "/v.h264"), audio: URL(fileURLWithPath: "/a.ac3"),
                                    frameRate: 24, videoWidth: 1920, videoHeight: 1080, chapters: [0, 300],
                                    subtitle: nil, language: "eng", bluRayMode: false)
@@ -259,7 +323,7 @@ final class ReviewRegressionTests: XCTestCase {
 
     func testLateAudioIsPaddedAndEarlyAudioTrimmed() {
         XCTAssertEqual(BluRayEncoder.syncFilter(audioStart: 1.0, videoStart: 0), "adelay=delays=1000:all=1")
-        XCTAssertEqual(BluRayEncoder.syncFilter(audioStart: 0, videoStart: 0.5), "atrim=start=0.500000,asetpts=PTS-STARTPTS")
+        XCTAssertEqual(BluRayEncoder.syncFilter(audioStart: 0, videoStart: 0.5), "asetpts=PTS-STARTPTS,atrim=start=0.500000,asetpts=PTS-STARTPTS")
         XCTAssertNil(BluRayEncoder.syncFilter(audioStart: 0.0004, videoStart: 0))
 
         var late = AudioStreamInfo(ffmpegIndex: 1, codec: "pcm", channels: 2, layout: "stereo")
