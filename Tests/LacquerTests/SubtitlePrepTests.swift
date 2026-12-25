@@ -102,6 +102,11 @@ final class SubtitlePrepTests: XCTestCase {
         XCTAssertEqual(SubtitlePrep.cues(in: srt).map(\.text), [["How many?", "7"], ["Seven."]])
     }
 
+    func testABlankLineAfterOneNumber() {
+        let srt = "1\n00:00:01,000 --> 00:00:02,000\nOne\n\n2\n\n00:00:03,000 --> 00:00:04,000\nTwo\n"
+        XCTAssertEqual(SubtitlePrep.cues(in: srt).map(\.text), [["One"], ["Two"]])
+    }
+
     func testCuesComeOutInTheOrderTheyShow() {
         let srt = "1\n00:00:05,000 --> 00:00:06,000\nSecond\n\n2\n00:00:01,000 --> 00:00:02,000\nFirst\n"
         XCTAssertEqual(SubtitlePrep.cues(in: srt).map(\.text), [["First"], ["Second"]])
@@ -118,11 +123,15 @@ final class SubtitlePrepTests: XCTestCase {
         for timing in ["00:00:03:12 --> 00:00:04:00", "00:00:O3,500 --> 00:00:04,000", "--> 00:00:04,000",
                        "00:00:03,500 --> 00:00:O4,000", "00:01:03,500 --> 00:01.04,000", "00:01:03,500 --> 00:01;04,000",
                        "00:01:03,500 --> 00:0104,000", "00:01:03,500 --> 00:01: 04,500", "00:00:03,500 --> 00:00:04:12",
-                       "00:00:03,500 - 00:00:04,000", "00:00:03,500  00:00:04,000", "9999999999999999999:00:03,500 --> 00:00:04,000"] {
+                       "00:00:03,500 - 00:00:04,000", "00:00:03,500  00:00:04,000", "00.00.03,500 --> 00.00.04,000",
+                       "00;00;03,500 --> 00;00;04,000", "00: 00: 03,500 --> 00: 00: 04,000",
+                       // The end reads as 12 seconds, or was typed before the start.
+                       "00:12:03,500 --> 00:12 04,000", "00:00:59,500 --> 00:00:02,000", "9999999999999999999:00:03,500 --> 00:00:04,000"] {
             XCTAssertEqual(SubtitlePrep.badTiming(in: file(timing))?.line, 6, timing)
         }
         // Not times of a cue.
-        for words in ["5:30 -> 6:30", "10:30:00 - 11:45:00", "At 5:30.", "3 --> 4", "00:00:03.5 is the record"] {
+        for words in ["5:30 -> 6:30", "10:30:00 - 11:45:00", "At 5:30.", "3 --> 4", "1, 2, 3 --> 4", "00:00:03.5 is the record",
+                      "1:43.26 -> 1:42.91", "1:43.260 to 1:42.910", "1:02.41, 1:03.12, 1:01.98"] {
             let srt = "1\n00:00:01,000 --> 00:00:02,000\n\(words)\n"
             XCTAssertNil(SubtitlePrep.badTiming(in: srt), words)
             XCTAssertEqual(SubtitlePrep.cues(in: srt).map(\.text), [[words]], words)
@@ -134,6 +143,7 @@ final class SubtitlePrepTests: XCTestCase {
             XCTAssertTrue($0.localizedDescription.hasPrefix("Line 6 of “\(srt.lastPathComponent)” has a time Lacquer can't read: 00:00:03:12"),
                           $0.localizedDescription)
         }
+        XCTAssertEqual(SubtitlePrep.badTiming(in: file("00:00:59,500 --> 00:00:02,000"))?.problem, "ends before it starts")
     }
 
     func testACueWithNothingToShowIsLeftOut() {
