@@ -11,8 +11,6 @@ Free and open source under GPL-3.0. Apple Silicon Macs with macOS 13 or later.
   <img src="docs/screenshots/menu-light.png" alt="The Menu tab: a menu preview with Play, Scenes, Extras and subtitle buttons, six styles beside it and the pages below" width="800">
 </picture>
 
-This page describes the code on `main`. The tabbed window, menu studio, chapter editor and extras are newer than the 0.3.0 beta download and will be in the next release.
-
 ## What it does
 
 - **Picks the right Blu-ray format for each file.** Blu-ray has no 1080p25 or 1080p29.97, so 25p and 29.97p masters go out as 1080i carrying progressive frames, and 50p/59.94p are paired into fields. 23.976 and 24 stay 1080p. When a file's frame rate doesn't fit the format you forced, the queue says how many frames will be dropped or repeated before you encode.

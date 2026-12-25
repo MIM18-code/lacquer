@@ -12,6 +12,8 @@ State of the project after the session that took it from a one-off build for a f
 
 **Published 2026-12-03:** Lacquer 0.3.0 beta (build 6), the December polish pass.
 
+**0.4.0 beta (build 7), 2026-12-24:** the menu studio pass below. Notes are in `docs/release-notes-0.4.0-beta.md`.
+
 - Builds clean with `swift build -Xswiftc -warnings-as-errors`. The unit tests and the end-to-end gate (`Scripts/e2e_test.sh`) pass.
 - `packaging/make_dmg.sh` produces a Developer ID signed, notarized and stapled DMG (Apple accepted it with the `backlot-notary` profile).
 
@@ -47,7 +49,7 @@ ffmpeg prints "corrupt input packet" on every tsMuxeR M2TS. This is a false alar
 
 ## Menu studio pass 2026-12
 
-Branch `feature/menu-studio`. A new window, a menu studio, a chapter editor and extras. Not in any release yet: `app.env` still says 0.3.0 (6), so bump it before building a DMG.
+Merged in PR #2, released as 0.4.0 beta. A new window, a menu studio, a chapter editor and extras.
 
 **What's new**
 
