@@ -346,27 +346,29 @@ struct BluRayEncoder {
                 channelNames = ["FL", "FR"]
             }
             let used = Array(indices.prefix(channelNames.count))
-            let map = zip(used.indices, channelNames)
-                .map { "\($0).0-\($1)" }
-                .joined(separator: "|")
             // Line each track up with the picture before joining: separately
             // exported mono tracks can start at different times, and one
-            // offset for the joined program would shift the others.
+            // offset for the joined program would shift the others. Then each
+            // goes to its own channel, and adding them up plays to the end of
+            // the longest, with silence after the shorter ones. ffmpeg's
+            // `join` ends with the shortest.
             let aligned = used.enumerated().map { k, index -> String in
                 let sync = syncFilter(audioStart: info.audioStream(index: index)?.startTime ?? 0,
                                       videoStart: info.videoStartTime)
-                return "[0:\(index)]\(sync.map { "\($0)," } ?? "")asetpts=PTS-STARTPTS[a\(k)]"
+                return "[0:\(index)]\(sync.map { "\($0)," } ?? "")asetpts=PTS-STARTPTS,pan=\(layout)|\(channelNames[k])=c0[a\(k)]"
             }
             let joined = used.indices.map { "[a\($0)]" }.joined()
             let graph = aligned.joined(separator: ";") + ";"
-                + "\(joined)join=inputs=\(used.count):channel_layout=\(layout):map=\(map)[aout]"
+                + "\(joined)amix=inputs=\(used.count):duration=longest:normalize=0[aout]"
             return [
                 "-i", input.path,
                 "-filter_complex", graph,
                 "-map", "[aout]",
                 "-c:a", "ac3",
                 "-b:a", "\(min(bitrateKbps, maxAC3Bitrate(channels: used.count)))k",
-                "-ar", "48000"
+                "-ar", "48000",
+                // Not past the picture, however long the longest one is.
+                "-t", String(format: "%.3f", info.pictureDuration)
             ]
         case .silence:
             return [

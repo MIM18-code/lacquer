@@ -144,10 +144,13 @@ final class AudioTests: XCTestCase {
         let src = URL(fileURLWithPath: "/x.mov")
         let i = info((1...6).map { stream($0, ch: 1) })
         let smpte = BluRayEncoder.audioArguments(source: .discrete([1, 2, 3, 4, 5, 6], .smpte), input: src, info: i, bitrateKbps: 640)
-        XCTAssertTrue(smpte.contains { $0.hasSuffix("[a0][a1][a2][a3][a4][a5]join=inputs=6:channel_layout=5.1:map=0.0-FL|1.0-FR|2.0-FC|3.0-LFE|4.0-BL|5.0-BR[aout]") }, "\(smpte)")
-        XCTAssertTrue(smpte.contains { $0.hasPrefix("[0:1]asetpts=PTS-STARTPTS[a0];[0:2]asetpts=PTS-STARTPTS[a1]") }, "\(smpte)")
+        func graph(_ names: [String]) -> String {
+            names.enumerated().map { "[0:\($0 + 1)]asetpts=PTS-STARTPTS,pan=5.1|\($1)=c0[a\($0)];" }.joined()
+                + "[a0][a1][a2][a3][a4][a5]amix=inputs=6:duration=longest:normalize=0[aout]"
+        }
+        XCTAssertTrue(smpte.contains(graph(["FL", "FR", "FC", "LFE", "BL", "BR"])), "\(smpte)")
         let film = BluRayEncoder.audioArguments(source: .discrete([1, 2, 3, 4, 5, 6], .film), input: src, info: i, bitrateKbps: 640)
-        XCTAssertTrue(film.contains { $0.contains("0.0-FL|1.0-FC|2.0-FR|3.0-BL|4.0-BR|5.0-LFE") }, "\(film)")
+        XCTAssertTrue(film.contains(graph(["FL", "FC", "FR", "BL", "BR", "LFE"])), "\(film)")
     }
 
     func testStereoBitrateCapped() {
@@ -342,7 +345,7 @@ final class ReviewRegressionTests: XCTestCase {
                              audioStreams: streams, sourceIsInterlaced: false)
         let args = BluRayEncoder.audioArguments(source: .discrete([1, 2, 3, 4, 5, 6], .smpte),
                                                 input: URL(fileURLWithPath: "/x.mov"), info: info, bitrateKbps: 640)
-        XCTAssertTrue(args.contains { $0.contains("[0:1]adelay=delays=100:all=1,asetpts=PTS-STARTPTS[a0]") }, "\(args)")
+        XCTAssertTrue(args.contains { $0.contains("[0:1]adelay=delays=100:all=1,asetpts=PTS-STARTPTS,pan=5.1|FL=c0[a0]") }, "\(args)")
     }
 
     func testEachMonoTrackKeepsItsOwnOffset() {
@@ -357,7 +360,7 @@ final class ReviewRegressionTests: XCTestCase {
         let args = BluRayEncoder.audioArguments(source: .discrete([1, 2], .smpte),
                                                 input: URL(fileURLWithPath: "/x.mov"), info: info, bitrateKbps: 448)
         let graph = args[args.firstIndex(of: "-filter_complex")! + 1]
-        XCTAssertTrue(graph.hasPrefix("[0:1]asetpts=PTS-STARTPTS[a0];[0:2]adelay=delays=1000:all=1,asetpts=PTS-STARTPTS[a1];"), graph)
+        XCTAssertTrue(graph.hasPrefix("[0:1]asetpts=PTS-STARTPTS,pan=stereo|FL=c0[a0];[0:2]adelay=delays=1000:all=1,asetpts=PTS-STARTPTS,pan=stereo|FR=c0[a1];"), graph)
     }
 
     func testCoverArtIsNotTheFilm() throws {

@@ -204,6 +204,9 @@ final class BurnTests: XCTestCase {
         XCTAssertEqual(state(DRStatusStateVerifying, [DRStatusPercentCompleteKey: -1]), .running(BurnProgress(stage: .checking, fraction: nil)))
         XCTAssertEqual(AppleBurnEngine.state([:], problem: nil, checked: false), .running(BurnProgress(stage: .preparing, fraction: nil)))
         XCTAssertEqual(state(DRStatusStateDone, checked: true), .done(checked: true))
+        // Whatever macOS calls it, a disc that read back wrong has failed.
+        XCTAssertEqual(state(DRStatusStateDone, problem: AppleBurnEngine.mismatch), .failed(AppleBurnEngine.mismatch))
+        XCTAssertEqual(state(DRStatusStateDone, problem: "“Film.iso” can't be read."), .done(checked: false))
         let error: [String: Any] = [DRErrorStatusErrorKey: Int32(bitPattern: 0x8002_0022), DRErrorStatusErrorStringKey: "The drive is stuck"]
         XCTAssertEqual(state(DRStatusStateFailed, [DRErrorStatusKey: error]), .failed("The drive is stuck. (0x80020022)"))
         XCTAssertEqual(state(DRStatusStateFailed, [DRErrorStatusKey: error], problem: "Unplugged."), .failed("Unplugged."))
@@ -402,6 +405,21 @@ final class BurnTests: XCTestCase {
             model.tick()
             XCTAssertEqual(model.phase, .stopped(point))
         }
+    }
+
+    /// The disc was already known to be bad when Stop was pressed.
+    func testStoppingTheCheckDoesNotHideABadDisc() async throws {
+        let engine = SampleBurnEngine(inside: SampleBurnEngine.blank())
+        let model = try await model(engine, burning: makeImage())
+        model.start()
+        try await wait { engine.burns.count == 1 }
+        engine.burns[0].job.state = .running(BurnProgress(stage: .checking, fraction: 0.2))
+        model.tick()
+        model.stop()
+        engine.burns[0].job.state = .failed(AppleBurnEngine.mismatch)
+        model.tick()
+        XCTAssertEqual(model.phase, .failed(AppleBurnEngine.mismatch))
+        XCTAssertEqual(model.tally, .init())
     }
 
     func testClosingTheWindow() async throws {

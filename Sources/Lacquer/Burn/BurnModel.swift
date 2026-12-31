@@ -454,7 +454,8 @@ final class BurnModel: ObservableObject {
     private func finish(failure reason: String) {
         job = nil
         isUsedDisc = true
-        if stopRequested {
+        // Stopping the check doesn't make a disc that already read back wrong any better.
+        if stopRequested, reason != AppleBurnEngine.mismatch {
             phase = .stopped(stopPoint)
             dropImage()
         } else {
