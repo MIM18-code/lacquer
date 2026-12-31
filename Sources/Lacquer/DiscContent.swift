@@ -116,12 +116,15 @@ struct SavedExtra: Codable, Equatable, Sendable {
     }
 }
 
-/// An extra on a drive that wasn't connected when the disc came back. It
-/// isn't on the disc, but it's saved with it until the drive returns.
+/// An extra on a drive that wasn't connected when the disc came back, or
+/// one that couldn't be read then. It isn't on the disc, but it's saved with
+/// it until it can be.
 struct OfflineExtra: Equatable, Sendable {
     var saved: SavedExtra
     /// The disc's extras that come before it.
     var after: [DiscExtra.ID]
+    /// The file is there, and isn't a movie yet: it may still be exporting.
+    var isUnreadable = false
 
     var url: URL { URL(fileURLWithPath: saved.path) }
 

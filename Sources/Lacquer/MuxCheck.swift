@@ -14,14 +14,19 @@ enum MuxCheck {
     static func folderIsWhole(_ disc: URL, number: Int) -> Bool {
         let name = String(format: "%05d", number)
         let bdmv = disc.appendingPathComponent("BDMV")
+        // The stream just fit, and the small files written after it didn't.
+        return clipIsWhole(disc, name: name) && ["index.bdmv", "MovieObject.bdmv", "PLAYLIST/\(name).mpls"].allSatisfy {
+            size(bdmv.appendingPathComponent($0)) > 0
+        }
+    }
+
+    /// The Blu-ray format has the count in every clip's description, whoever made it.
+    static func clipIsWhole(_ disc: URL, name: String) -> Bool {
+        let bdmv = disc.appendingPathComponent("BDMV")
         guard let clip = try? Data(contentsOf: bdmv.appendingPathComponent("CLIPINF/\(name).clpi")), clip.count >= 60,
               clip.starts(with: Data("HDMV".utf8)) else { return false }
         let packets = clip[56..<60].reduce(Int64(0)) { $0 << 8 | Int64($1) }
-        guard packets > 0, size(bdmv.appendingPathComponent("STREAM/\(name).m2ts")) == packets * Int64(packetSize) else { return false }
-        // The stream just fit, and the small files written after it didn't.
-        return ["index.bdmv", "MovieObject.bdmv", "PLAYLIST/\(name).mpls"].allSatisfy {
-            size(bdmv.appendingPathComponent($0)) > 0
-        }
+        return packets > 0 && size(bdmv.appendingPathComponent("STREAM/\(name).m2ts")) == packets * Int64(packetSize)
     }
 
     /// An image: its file system says where the stream ends. Anything lost on

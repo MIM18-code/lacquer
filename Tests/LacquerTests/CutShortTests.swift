@@ -124,6 +124,33 @@ final class CutShortTests: XCTestCase {
         XCTAssertGreaterThan(bytes(), 12_000_000, "it reached its full size all the same")
     }
 
+    /// Nothing comes free here, so tsMuxeR would go on trying for good.
+    func testAnImageOnADriveThatStaysFullStops() async throws {
+        let small = try await volume(megabytes: 8)
+        let run = Task { try await author(.image, in: small) }
+        let guardian = Task { try await Task.sleep(nanoseconds: 60_000_000_000); run.cancel() }
+        defer { guardian.cancel() }
+        do {
+            _ = try await run.value
+            XCTFail("passed with most of the film missing")
+        } catch { assertCutShort(error) }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: small.path).filter { !$0.hasPrefix(".") }, ["Film.iso"])
+    }
+
+    /// A drive that's slow, or busy with something else, isn't full.
+    func testADriveWithRoomIsNotTakenForAFullOne() async throws {
+        let iso = dir.appendingPathComponent("Slow.iso")
+        try Data(count: 4096).write(to: iso)
+        let watch = Task { try await BDMVAuthor.waitUntilStuck(iso, patience: 1) }
+        try await Task.sleep(nanoseconds: 4_000_000_000)
+        watch.cancel()
+        do {
+            try await watch.value
+            XCTFail("called a drive with room full")
+        } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.contains("space") }, [])
+    }
+
     func testWholeDiscsPass() async throws {
         for kind in Kind.allCases { try await author(kind, in: dir) }
         // An extra has a number of its own.

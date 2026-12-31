@@ -262,6 +262,58 @@ struct BDMVAuthor {
         }
     }
 
+    // MARK: - A full drive
+
+    /// Runs tsMuxeR. An image has to reach its full size before tsMuxeR
+    /// stops writing, so on a full drive it would never end.
+    private func runUnlessStuck(_ arguments: [String], output: URL,
+                                onStderrLine: @escaping @Sendable (String) -> Void) async throws -> ProcessRunner.Result {
+        let run = Task { try await ProcessRunner.run(tsMuxeR, arguments: arguments, onStderrLine: onStderrLine) }
+        guard output.pathExtension.lowercased() == "iso" else {
+            return try await withTaskCancellationHandler { try await run.value } onCancel: { run.cancel() }
+        }
+        let isStuck = CancelFlag()
+        let watch = Task {
+            try await Self.waitUntilStuck(output)
+            isStuck.set()
+            run.cancel()
+        }
+        defer { watch.cancel() }
+        do {
+            return try await withTaskCancellationHandler { try await run.value } onCancel: { run.cancel() }
+        } catch is CancellationError where isStuck.isSet && !Task.isCancelled {
+            throw AuthorError.cutShort(output)
+        }
+    }
+
+    /// Returns once `file` hasn't grown for `patience` seconds and its drive
+    /// won't take anything more. A drive that's only slow still takes a file.
+    static func waitUntilStuck(_ file: URL, patience: TimeInterval = 10) async throws {
+        var last: Int64 = -1
+        var since = Date()
+        while true {
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+            let bytes = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int64) ?? 0
+            if bytes != last {
+                (last, since) = (bytes, Date())
+            } else if Date().timeIntervalSince(since) >= patience {
+                if await !Task.detached(operation: { hasRoom(beside: file) }).value { return }
+                since = Date()
+            }
+        }
+    }
+
+    /// Whether a megabyte more can be written next to `file`.
+    private static func hasRoom(beside file: URL) -> Bool {
+        let test = file.deletingLastPathComponent().appendingPathComponent(".space-test-\(UUID().uuidString)")
+        let fd = open(test.path, O_CREAT | O_EXCL | O_WRONLY, 0o600)
+        guard fd >= 0 else { return false }
+        defer { close(fd); unlink(test.path) }
+        let block = [UInt8](repeating: 0, count: 1 << 20)
+        // A server may only say it's full when the file is flushed.
+        return write(fd, block, block.count) == block.count && fsync(fd) == 0
+    }
+
     // MARK: - Core mux
 
     private func runMux(
@@ -308,11 +360,7 @@ struct BDMVAuthor {
             name: subprocessName, executable: tsMuxeR, arguments: args
         )
         do {
-            let result = try await ProcessRunner.run(
-                tsMuxeR,
-                arguments: args,
-                onStderrLine: { line in recorder?.recordStderr(line) }
-            )
+            let result = try await runUnlessStuck(args, output: outputTarget) { line in recorder?.recordStderr(line) }
             recorder?.finish(exitCode: result.exitCode)
         } catch {
             recorder?.finish(exitCode: -1)

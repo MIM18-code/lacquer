@@ -66,6 +66,44 @@ final class QueueKeepingTests: XCTestCase {
         ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).filter { $0.contains("unreadable") }.sorted()
     }
 
+    // MARK: An extra still exporting
+
+    func testAnExtraThatIsStillExportingStaysWithItsDisc() async throws {
+        var entry = try disc("Film.mov")
+        _ = try disc("Teaser.mov"); _ = try disc("Interview.mov", master: "")
+        func extra(_ file: String, _ name: String) -> SavedExtra {
+            SavedExtra(DiscExtra(url: dir.appendingPathComponent(file), mediaInfo: MediaInfo(
+                duration: 60, width: 1920, height: 1080, videoCodec: "prores", frameRate: 25,
+                audioStreams: [], sourceIsInterlaced: false), name: name, frame: 12))
+        }
+        entry.extras = [extra("Interview.mov", "Meet the director"), extra("Teaser.mov", "Festival teaser"), extra("Gone.mov", "Lost")]
+        try JSONEncoder().encode([entry]).write(to: queue)
+
+        let early = try open()
+        await early.restoreQueue()
+        XCTAssertEqual(early.jobs.first?.extras.map(\.name), ["Festival teaser"])
+        let message = try XCTUnwrap(early.errorMessage)
+        XCTAssertTrue(message.contains("This extra can't be read yet: Interview.mov (on Film.mov)."), message)
+        XCTAssertTrue(message.contains("taken off its disc: Gone.mov (on Film.mov)"), message)
+        early.saveQueueNow()
+        XCTAssertEqual(try saved().first?.extras?.map(\.name), ["Meet the director", "Festival teaser"])
+
+        // Starting now would leave it off, so the disc says so, and why.
+        let job = try XCTUnwrap(early.jobs.first)
+        let warning = try XCTUnwrap(early.plan(for: job).warnings.first { $0.text.contains("Meet the director") })
+        XCTAssertEqual(warning.level, .caution)
+        XCTAssertTrue(warning.text.contains("can't be read yet") && !warning.text.contains("drive"), warning.text)
+        XCTAssertTrue(PlanFix.fixes(for: warning, job: job, settings: early.settings, capabilities: .none).contains(.dropOfflineExtras))
+
+        // Finished: it's back where it was, set up as it was.
+        try Data("movie".utf8).write(to: dir.appendingPathComponent("Interview.mov"))
+        let later = try open()
+        await later.restoreQueue()
+        XCTAssertEqual(later.jobs.first?.extras.map(\.name), ["Meet the director", "Festival teaser"])
+        XCTAssertEqual(later.jobs.first?.extras.first?.frame, 12)
+        XCTAssertNil(later.errorMessage)
+    }
+
     // MARK: A master still exporting
 
     func testADiscWhoseMasterIsStillExportingStaysInTheSavedQueue() async throws {
