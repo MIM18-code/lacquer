@@ -97,6 +97,7 @@ Merged in PR #2, released as 0.4.0 beta. A new window, a menu studio, a chapter 
 | `EncodePipeline.swift` | `EncodeRequest`, `EncodePlan` (warnings, fit, size, what fills the disc), `OutputNaming`, `SubtitlePrep`, the run itself |
 | `BluRayEncoder.swift` | Bitrate math, `videoFilterChain`, `x264Params`, `audioArguments` (pure, unit-tested) and the ffmpeg runs |
 | `BDMVAuthor.swift` | tsMuxeR meta files, BDMV / ISO / M2TS authoring, extras, output size checks |
+| `MuxCheck.swift` | Whether all of a disc reached the drive. tsMuxeR ignores failed writes and exits 0 |
 | `MediaProbe.swift` | ffprobe parsing, `AudioStreamPicker.bestSource` |
 | `Models.swift` | Standards (`suggested`, `rateNote`), settings, audio sources, jobs |
 | `DiscContent.swift` | `DiscExtra`, `DiscChapter`: what a disc holds besides the film |
@@ -149,6 +150,12 @@ Kept for the reasons behind it. The menu studio pass above replaced the rows, si
 **Not verified**
 
 - The notification and the ⌘. confirmation in a running bundled app: both need someone to press Start. An ad-hoc bundled build showed the red Start in the real toolbar and restored its queue after a kill and relaunch.
+
+## After 0.5.0, not released
+
+- A drive that fills during the mux no longer gives a finished-looking disc with the end missing (`MuxCheck.swift`).
+- The saved queue keeps a disc whose master can't be read yet, reads every entry on its own, and copies a file it can't fully read to `queue.unreadable.json` before replacing it.
+- **Known:** on a full drive, tsMuxeR never finishes an ISO without a menu. It waits for the image to reach its full size, so the disc sits at the mux until Stop is pressed or space comes free (and then it fails the check).
 
 ## Still owed
 

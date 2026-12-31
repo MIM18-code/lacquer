@@ -812,10 +812,12 @@ final class EncodeCoordinator: ObservableObject {
     @Published private(set) var isRestoring = false
     /// Set once the saved queue has been read, or found absent. Until then
     /// nothing is written, so a launch that never restores (the tools are
-    /// missing) can't save an empty queue over the real one.
+    /// missing) can't save an empty queue over the real one. Also stays
+    /// unset when part of the file couldn't be read or copied.
     private(set) var queueLoaded = false
-    /// Saved entries whose drive isn't connected. They're written back
-    /// unchanged so a later launch, with the drive, can restore them.
+    /// Saved entries whose master is on a drive that isn't connected, or
+    /// can't be read yet. They're written back unchanged so a later launch
+    /// can restore them.
     private var unrestored: [SavedJob] = []
     private var saveTask: Task<Void, Never>?
     private var lastSaved: Data?
@@ -878,11 +880,26 @@ final class EncodeCoordinator: ObservableObject {
             return nil
         }
         guard let tools, let data = try? Data(contentsOf: queueFile) else { return nil }
-        guard let saved = try? JSONDecoder().decode([SavedJob].self, from: data) else {
-            // Nothing in it can come back, so it may be replaced.
-            appendLog("The saved queue couldn't be read; starting with an empty queue.")
-            queueLoaded = true
-            return nil
+        // Each entry on its own, so one that can't be read costs only itself.
+        let entries = try? JSONDecoder().decode([SavedEntry?].self, from: data)
+        let saved = entries?.compactMap { $0?.job } ?? []
+        let broken = entries?.filter { $0?.job == nil } ?? []
+        var mayReplace = true
+        var copyNote = ""
+        if entries == nil || !broken.isEmpty {
+            // The next save leaves out what couldn't be read, so the file is
+            // copied first. If it can't be, it isn't replaced.
+            if let copy = Self.keepUnreadable(queueFile) {
+                copyNote = "A copy of the saved queue as it was is at \(copy.path)."
+            } else {
+                mayReplace = false
+                copyNote = "It couldn't be copied, so it was left as it is, and changes to the queue won't be saved this time."
+            }
+            appendLog("Part of the saved queue couldn't be read. \(copyNote)")
+        }
+        guard entries != nil else {
+            queueLoaded = mayReplace
+            return ("The saved queue couldn't be read", "Lacquer started with an empty queue. \(copyNote)")
         }
         var restored: [EncodeJob] = []
         var kept: [SavedJob] = []
@@ -908,6 +925,9 @@ final class EncodeCoordinator: ObservableObject {
                 left.add(await restore(entry, to: &job, ffprobe: tools.ffprobe))
                 restored.append(job)
             } catch {
+                // Still exporting or copying, most likely. It can be read
+                // later, so its choices wait like those of an offline master.
+                kept.append(entry)
                 unreadable.append(Self.unreadableMessage(for: url, error: error))
             }
         }
@@ -916,13 +936,13 @@ final class EncodeCoordinator: ObservableObject {
         restored.removeAll { present.contains($0.inputURL.standardizedFileURL) }
         for job in restored { logAdded(job) }
         unrestored = kept
-        queueLoaded = true
+        queueLoaded = mayReplace
         jobs = restored + jobs
         if selectedJobID == nil {
             let last = defaults.string(forKey: Self.selectedDiscKey)
             selectedJobID = (jobs.first { $0.inputURL.path == last } ?? jobs.first)?.id
         }
-        let count = offline.count + missing.count + unreadable.count
+        let count = offline.count + missing.count + unreadable.count + broken.count
         var lines = left.notes
         guard count > 0 || !lines.isEmpty else { return nil }
         if !offline.isEmpty {
@@ -936,10 +956,49 @@ final class EncodeCoordinator: ObservableObject {
                          + missing.joined(separator: ", ") + ".")
         }
         lines += unreadable
+        if !unreadable.isEmpty {
+            lines.append("What you set up for \(unreadable.count == 1 ? "this disc" : "these discs") is kept, "
+                         + "and comes back when the master can be read and you add it again or open Lacquer again.")
+        }
+        if !broken.isEmpty {
+            let names = broken.map { $0?.inputPath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "one without a name" }
+            lines.append((broken.count == 1 ? "This entry in the saved queue couldn't be read: "
+                                            : "These entries in the saved queue couldn't be read: ")
+                         + names.joined(separator: ", ") + ". \(copyNote)")
+        }
         let title = count == 0 ? LeftBehind.title
             : count == 1 ? "1 disc wasn't restored" : "\(count) discs weren't restored"
         return (title,
                 lines.joined(separator: "\n\n"))
+    }
+
+    /// One entry of queue.json, readable or not.
+    private struct SavedEntry: Decodable {
+        var job: SavedJob?
+        var inputPath: String?
+
+        private enum CodingKeys: CodingKey { case inputPath }
+
+        init(from decoder: Decoder) {
+            job = try? SavedJob(from: decoder)
+            inputPath = try? decoder.container(keyedBy: CodingKeys.self).decode(String.self, forKey: .inputPath)
+        }
+    }
+
+    /// Copies a queue file that can't all be read to "queue.unreadable.json"
+    /// beside it, never over an earlier copy. Nil if that fails.
+    private static func keepUnreadable(_ file: URL) -> URL? {
+        let fm = FileManager.default
+        var number = 1
+        while true {
+            let name = file.deletingPathExtension().lastPathComponent + ".unreadable" + (number == 1 ? "" : "-\(number)")
+            let copy = file.deletingLastPathComponent().appendingPathComponent(name).appendingPathExtension("json")
+            if fm.contentsEqual(atPath: file.path, andPath: copy.path) { return copy }
+            if !fm.fileExists(atPath: copy.path) {
+                return (try? fm.copyItem(at: file, to: copy)) == nil ? nil : copy
+            }
+            number += 1
+        }
     }
 
     /// Files that didn't come back with their discs, by name.
