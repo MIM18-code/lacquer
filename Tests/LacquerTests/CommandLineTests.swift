@@ -365,6 +365,18 @@ final class CommandLineTests: XCTestCase {
         XCTAssertEqual(ran.code, 130)
         XCTAssertEqual(ran.json["partlyWritten"] as? Bool, true)
 
+        // Stopped during the check, on a disc that had already read back wrong.
+        let bad = Task { await run("burn", iso, "--burner", "sample", "--yes", "--json", burner: engine) }
+        try await wait("second burn") { engine.burns.count == 2 }
+        engine.burns[1].job.state = .running(BurnProgress(stage: .checking, fraction: 0.3))
+        try await Task.sleep(nanoseconds: 600_000_000)
+        bad.cancel()
+        try await wait("second abort") { engine.burns[1].job.aborts > 0 }
+        engine.burns[1].job.state = .failed(AppleBurnEngine.mismatch)
+        ran = await bad.value
+        XCTAssertEqual(ran.code, 1)
+        XCTAssertEqual(ran.message, AppleBurnEngine.mismatch)
+
         engine.refusal = BurnError("The burner said no.")
         ran = await run("burn", iso, "--burner", "sample", "--yes", "--json", burner: engine)
         XCTAssertEqual(ran.code, 1)

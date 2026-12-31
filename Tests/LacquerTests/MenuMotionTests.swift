@@ -603,6 +603,12 @@ final class MenuClipTests: XCTestCase {
         let split = try await levels(MenuSound(source: stems, tracks: .discrete([0, 1], .smpte)), seconds: 5)
         XCTAssertEqual(split.rms[8][0], -9, accuracy: 0.5)
         XCTAssertEqual(split.rms[8][1], -21, accuracy: 0.5)
+        // One that ends early, 2 s in, doesn't end the other. This is 2.5 s in.
+        let uneven = try await make("uneven.mov", ["-f", "lavfi", "-i", tone + "2", "-f", "lavfi", "-i", tone + "8",
+                                                   "-map", "0:a", "-map", "1:a", "-c:a", "pcm_s24le"])
+        let long = try await levels(MenuSound(source: uneven, tracks: .discrete([0, 1], .smpte)), seconds: 5)
+        XCTAssertLessThan(long.rms[10][0], -60)
+        XCTAssertEqual(long.rms[10][1], -9, accuracy: 0.5)
 
         // Dialogue in the centre comes out of both sides; nothing clips with all six loud.
         let centre = try await make("centre.wav", ["-f", "lavfi", "-i", tone + "8,pan=5.1|FC=c0", "-c:a", "pcm_s24le"])

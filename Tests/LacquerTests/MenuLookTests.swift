@@ -713,7 +713,11 @@ final class MenuLookTests: XCTestCase {
 
     /// Dragging the title or a slider redraws the page at every step.
     /// Prints what that took; the limit is loose, because test machines are
-    /// busy, and counts this thread's own time.
+    /// busy, and counts this thread's own time. It's for the app people get:
+    /// unoptimized, the loops over pixels take ten times as long, so a debug
+    /// build only prints. To check the limit:
+    ///
+    ///     swift test -c release -Xswiftc -enable-testing --filter testSmallPagesAreQuick
     func testSmallPagesAreQuick() {
         func now(_ clock: clockid_t) -> Double { Double(clock_gettime_nsec_np(clock)) / 1e6 }
         let art = pictures(1)
@@ -736,7 +740,9 @@ final class MenuLookTests: XCTestCase {
                     wall.append(now(CLOCK_UPTIME_RAW) - start.2)
                 }
                 print("MENU SPEED \(style) page \(index) at 960: \(Int(own.sorted()[3])) ms of its own, \(Int(all.sorted()[3])) ms over every thread, \(Int(wall.min()!)) ms on the clock at best")
+                #if !DEBUG
                 XCTAssertLessThan(own.min()!, 150, "\(style) page \(index)")
+                #endif
             }
         }
     }

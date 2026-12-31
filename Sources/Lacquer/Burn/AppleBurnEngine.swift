@@ -150,7 +150,8 @@ extension AppleBurnEngine {
             .running(BurnProgress(stage: stage, fraction: fraction.flatMap { (0...1).contains($0) ? $0 : nil }))
         }
         switch status[DRStatusStateKey] as? String {
-        case DRStatusStateDone: return .done(checked: checked)
+        // Done or not, a disc that read back wrong is a bad one.
+        case DRStatusStateDone: return problem == mismatch ? .failed(mismatch) : .done(checked: checked)
         case DRStatusStateFailed: return .failed(problem ?? reason(status[DRErrorStatusKey] as? [AnyHashable: Any] ?? [:]))
         case DRStatusStateErasing: return running(.erasing)
         // Opening the disc for writing already changes it.
