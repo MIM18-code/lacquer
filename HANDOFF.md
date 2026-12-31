@@ -16,6 +16,8 @@ State of the project after the session that took it from a one-off build for a f
 
 **0.5.0 beta (build 8), 2026-12-24:** disc burning, untried on a real burner. Notes are in `docs/release-notes-0.5.0-beta.md`.
 
+**0.6.0 beta (build 9), 2026-12-31:** the command line, full-drive checks and a saved queue that loses less. Notes are in `docs/release-notes-0.6.0-beta.md`.
+
 - Builds clean with `swift build -Xswiftc -warnings-as-errors`. The unit tests and the end-to-end gate (`Scripts/e2e_test.sh`) pass.
 - `packaging/make_dmg.sh` produces a Developer ID signed, notarized and stapled DMG (Apple accepted it with the `backlot-notary` profile).
 
@@ -152,7 +154,7 @@ Kept for the reasons behind it. The menu studio pass above replaced the rows, si
 
 - The notification and the ⌘. confirmation in a running bundled app: both need someone to press Start. An ad-hoc bundled build showed the red Start in the real toolbar and restored its queue after a kill and relaunch.
 
-## After 0.5.0, not released
+## Added in 0.6.0 beta
 
 - A drive that fills during the mux no longer gives a finished-looking disc with the end missing (`MuxCheck.swift`).
 - The saved queue keeps a disc whose master can't be read yet, reads every entry on its own, and copies a file it can't fully read to `queue.unreadable.json` before replacing it.
