@@ -26,6 +26,9 @@ struct BDMVAuthor {
         /// We stat the output and error out so a broken disc never reaches
         /// the duplicator.
         case outputMissingOrEmpty(URL, sizeBytes: Int64)
+        /// tsMuxeR said it was done, but part of what it was given isn't in
+        /// the output. See `MuxCheck`.
+        case cutShort(URL)
 
         var errorDescription: String? {
             switch self {
@@ -33,6 +36,10 @@ struct BDMVAuthor {
                 return "Cannot mux from a path \(reason): \(url.path). Move or rename the file and try again."
             case .outputMissingOrEmpty(let url, let size):
                 return "tsMuxeR finished but produced an empty or missing output (\(size) bytes at \(url.path)). Check the run log for stderr details."
+            case .cutShort(let url):
+                let volume = (try? url.resourceValues(forKeys: [.volumeNameKey]))?.volumeName
+                let drive = volume.map { "The drive “\($0)”" } ?? "The drive it was being written to"
+                return "The disc is incomplete: part of the picture and sound is missing. \(drive) most likely filled up while the disc was being written. Free up space on it, or choose another folder under Save to, and try again."
             }
         }
     }
@@ -120,6 +127,7 @@ struct BDMVAuthor {
         if let largest {
             try Self.assertOutputBytes(at: largest, minimum: Self.minimumOutputBytes)
         }
+        guard MuxCheck.folderIsWhole(outputFolder, number: number) else { throw AuthorError.cutShort(outputFolder) }
 
         // Some players complain if CERTIFICATE/ is missing.
         let certDir = outputFolder.appendingPathComponent("CERTIFICATE")
@@ -184,6 +192,9 @@ struct BDMVAuthor {
             subprocessName: "tsMuxeR (M2TS only)"
         )
         try Self.assertOutputBytes(at: outputFile, minimum: Self.minimumOutputBytes)
+        guard try await MuxCheck.streamIsWhole(outputFile, video: videoH264, audio: audioAC3) else {
+            throw AuthorError.cutShort(outputFile)
+        }
     }
 
     /// Produce a UDF 2.50 Blu-ray ISO directly. tsMuxeR detects the `.iso`
@@ -235,6 +246,7 @@ struct BDMVAuthor {
         // An empty UDF image alone is several hundred KB, so the ISO needs a
         // higher floor than a bare stream file.
         try Self.assertOutputBytes(at: outputISO, minimum: 1_048_576)
+        guard MuxCheck.imageIsWhole(outputISO) else { throw AuthorError.cutShort(outputISO) }
     }
 
     /// A stream file smaller than this means tsMuxeR wrote headers and no
