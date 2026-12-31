@@ -82,14 +82,52 @@ No one has yet tried it with a real burner. Start with a BD-RE.
 
 ## Command line
 
-The app binary has a headless mode for scripting and testing:
+`lacquer` does what the app does without opening a window. It's inside the app; link it into a folder on your PATH:
 
 ```sh
-/Applications/Lacquer.app/Contents/MacOS/Lacquer --headless \
-    --input Film.mov --mode iso --disc bd50 --output-dir ~/Discs
+sudo ln -s "/Applications/Lacquer.app/Contents/Resources/bin/lacquer" /usr/local/bin/lacquer
 ```
 
-`--menu STYLE` adds a menu, `--menu-template FILE.json` a whole design, and `--extra Trailer.mov=Trailer` an extra. Run with `--headless` alone for the full option list. `--plan-only` prints the plan and warnings without encoding.
+`~/.local/bin` works too, without `sudo`, if it's on your PATH.
+
+```sh
+lacquer plan Film.mov                       # bitrate, size and problems, without encoding
+lacquer make Film.mov --mode iso --disc bd50 --output-dir ~/Discs
+lacquer make Film.mov --menu poster --extra Trailer.mov=Trailer --srt Film.srt
+lacquer menu preview Film.mov --menu poster --output-dir preview
+lacquer check ~/Discs/Film_BluRay.iso
+```
+
+| Command | What it does |
+|---|---|
+| `probe` | What's in a film, and the format and audio that suit it |
+| `plan`, `make` | Check or make one disc or many. `--discs` takes a JSON list where each disc has its own setup |
+| `chapters`, `subtitles` | Check chapter lists and subtitle files, and convert them |
+| `menu styles`, `menu fonts`, `menu designs`, `menu template`, `menu preview` | Design a menu and see it as pictures |
+| `image`, `check` | Make a disc image from a BDMV folder; check that a disc is whole |
+| `burners`, `eject`, `burn` | Burn a disc |
+| `queue` | Read the app's list |
+
+`lacquer COMMAND --help` has every option, with examples.
+
+**For scripts and agents:** every command takes `--json`, which puts one JSON object on standard output and progress on standard error. `lacquer commands --json` lists every command, option and exit code.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | It worked, or the check passed |
+| 1 | It was tried and failed |
+| 2 | The command or its options are wrong; nothing was done |
+| 3 | Checked, and the answer is no: a film that won't fit, a disc that isn't whole, a burn without `--yes` |
+| 4 | The output is already there; add `--force` to replace it |
+| 130 | Stopped with Control-C or `kill` |
+
+`make` never replaces a disc: a name that's taken gets a number.
+
+**Burning** needs `--burner`, even with only one connected, and `--yes`. Without `--yes` it says what it would do and stops. A rewritable disc with something on it needs `--erase` as well. No one has yet tried it with a real burner.
+
+**Only in the app:** changing its list, its settings and its saved menu designs. The app keeps those in memory while it's open and would save over the change. The command line reads the list and the designs, and takes settings as options.
+
+The older `Lacquer --headless` still works as it did.
 
 ## Building
 

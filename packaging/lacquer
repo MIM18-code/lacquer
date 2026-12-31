@@ -1,0 +1,28 @@
+#!/bin/bash
+# Lacquer's command line, for people, scripts and agents:
+#
+#   lacquer make Film.mov --mode iso
+#   lacquer --help
+#
+# It runs the app it sits in, without opening a window. Link it into a folder
+# on your PATH, for example:
+#
+#   ln -s "/Applications/Lacquer.app/Contents/Resources/bin/lacquer" /usr/local/bin/lacquer
+set -euo pipefail
+
+# This script's real folder, through any symlinks.
+path="${BASH_SOURCE[0]}"
+while [ -L "$path" ]; do
+    target="$(readlink "$path")"
+    case "$target" in
+        /*) path="$target" ;;
+        *) path="$(dirname "$path")/$target" ;;
+    esac
+done
+here="$(cd "$(dirname "$path")" && pwd -P)"
+app="${here%/Contents/Resources/bin}"
+if [ "$app" = "$here" ] || [ ! -x "$app/Contents/MacOS/Lacquer" ]; then
+    echo "lacquer: this has to stay inside Lacquer.app. Link to it instead of copying it." >&2
+    exit 1
+fi
+exec "$app/Contents/MacOS/Lacquer" --cli "$@"

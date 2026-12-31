@@ -113,6 +113,7 @@ Merged in PR #2, released as 0.4.0 beta. A new window, a menu studio, a chapter 
 | `Menus/MenuTemplate.swift`, `MenuStyle.swift`, `MenuPlanner.swift`, `MenuRenderer.swift`, `MenuPalette.swift` | The design, the six styles, layout and remote navigation, drawing, 255-colour limiting |
 | `Menus/MenuClip.swift`, `MenuMotionVideo.swift`, `M2TSMuxer.swift` | Still and moving menu clips with sound |
 | `Menus/HDMVMenuAuthor.swift`, `IGSEncoder.swift`, `MovieObjectWriter.swift`, `IndexWriter.swift`, `PlaylistWriter.swift`, `UDFImageWriter.swift` | Disc navigation and the UDF 2.50 image. See `docs/menus-backend.md` |
+| `CLI/CommandTable.swift`, `CommandLineTool.swift`, `DiscCommands.swift`, `BurnCommands.swift` | The `lacquer` command line |
 | `HeadlessCLI.swift` | `--headless` mode |
 | `Snapshot.swift`, `SnapshotFilm.swift` | `--snapshot DIR [--only PREFIX]`: draws every screen with sample discs, light and dark, without screen access. Fixed settings in a scratch defaults suite; never touches the user's queue or preferences. README and site screenshots come from here |
 | `Notifier.swift` | End-of-queue notification and Dock badge, only from an .app bundle |
@@ -155,7 +156,9 @@ Kept for the reasons behind it. The menu studio pass above replaced the rows, si
 
 - A drive that fills during the mux no longer gives a finished-looking disc with the end missing (`MuxCheck.swift`).
 - The saved queue keeps a disc whose master can't be read yet, reads every entry on its own, and copies a file it can't fully read to `queue.unreadable.json` before replacing it.
-- **Known:** on a full drive, tsMuxeR never finishes an ISO without a menu. It waits for the image to reach its full size, so the disc sits at the mux until Stop is pressed or space comes free (and then it fails the check).
+- An ISO without a menu no longer hangs on a full drive. tsMuxeR waits for good for the image to reach its full size, so `BDMVAuthor.waitUntilStuck` stops it once the image has stood still for 10 seconds and a megabyte can't be written beside it.
+- An extra whose file is there but can't be read yet, because it's still exporting, stays saved with its disc.
+- **The command line** (`Sources/Lacquer/CLI`, `packaging/lacquer`): `lacquer COMMAND` for everything the app does but its own list, settings and saved designs, which an open window would save over. `CommandTable.swift` is the one list of commands and options; parsing, `--help` and `lacquer commands --json` all read it. A disc is an `EncodeJob` with `EncodeSettings`, as in the window, and burning goes through `BurnModel`. The launcher is a script, so the app's signature seals it as a resource. `--headless` is unchanged.
 
 ## Still owed
 
