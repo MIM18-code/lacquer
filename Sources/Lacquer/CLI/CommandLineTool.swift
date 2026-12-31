@@ -261,8 +261,38 @@ struct CommandLineTool {
         if let short = there.sorted().first(where: { !MuxCheck.clipIsWhole(disc, name: $0) }) {
             return "Clip \(short) is incomplete: its stream isn't as long as its description says."
         }
+        // Players go by the playlists, and the format keeps a second copy of each.
+        let playlists = disc.appendingPathComponent("BDMV/PLAYLIST")
+        let lists = names(playlists, "mpls")
+        guard !lists.isEmpty else { return "Nothing says what to play: BDMV/PLAYLIST has no .mpls files." }
+        if let gone = names(disc.appendingPathComponent("BDMV/BACKUP/PLAYLIST"), "mpls").subtracting(lists).sorted().first {
+            return "Playlist \(gone) is missing."
+        }
+        for list in lists.sorted() {
+            guard let played = Self.clips(inPlaylist: playlists.appendingPathComponent("\(list).mpls")) else { return "Playlist \(list) is incomplete." }
+            if let gone = played.first(where: { !there.contains($0) }) { return "Clip \(gone), which playlist \(list) plays, is missing." }
+        }
         return ["BDMV/index.bdmv", "BDMV/MovieObject.bdmv"].first { EncodePipeline.size(of: disc.appendingPathComponent($0)) == 0 }
             .map { "\($0) is missing or empty." }
+    }
+
+    /// The clips a playlist's items play; nil when the file isn't all there.
+    private static func clips(inPlaylist file: URL) -> [String]? {
+        guard let bytes = (try? Data(contentsOf: file)).map([UInt8].init), bytes.starts(with: Array("MPLS".utf8)) else { return nil }
+        func number(_ at: Int, _ count: Int) -> Int? {
+            at >= 0 && at + count <= bytes.count ? bytes[at..<(at + count)].reduce(0) { $0 << 8 | Int($1) } : nil
+        }
+        // The chapter marks come after the items.
+        guard let list = number(8, 4), let marks = number(12, 4), let marksLength = number(marks, 4), marks + 4 + marksLength <= bytes.count,
+              let count = number(list + 6, 2) else { return nil }
+        var at = list + 10
+        var clips: [String] = []
+        for _ in 0..<count {
+            guard let length = number(at, 2), length >= 9, at + 2 + length <= bytes.count else { return nil }
+            clips.append(String(decoding: bytes[(at + 2)..<(at + 7)], as: UTF8.self))
+            at += 2 + length
+        }
+        return clips
     }
 
     /// The file system's own account was checked on reading it. tsMuxeR, which

@@ -38,7 +38,7 @@ final class CommandLineTests: XCTestCase {
 
     private func makeDisc(_ name: String = "Film_BluRay") throws -> URL {
         let disc = dir.appendingPathComponent(name)
-        for folder in ["STREAM", "CLIPINF"] {
+        for folder in ["STREAM", "CLIPINF", "PLAYLIST"] {
             try FileManager.default.createDirectory(at: disc.appendingPathComponent("BDMV/\(folder)"), withIntermediateDirectories: true)
         }
         for file in ["index.bdmv", "MovieObject.bdmv"] { try Data("INDX0200".utf8).write(to: disc.appendingPathComponent("BDMV/\(file)")) }
@@ -46,6 +46,10 @@ final class CommandLineTests: XCTestCase {
         var clip = Data("HDMV0200".utf8) + Data(count: 92)
         clip.replaceSubrange(56..<60, with: [0, 0, 0x03, 0xE8])
         try clip.write(to: disc.appendingPathComponent("BDMV/CLIPINF/00000.clpi"))
+        // One item that plays clip 00000, and no chapter marks.
+        var list = Data("MPLS0200".utf8) + Data([0, 0, 0, 40, 0, 0, 0, 61]) + Data(count: 24)
+        list += Data([0, 0, 0, 17, 0, 0, 0, 1, 0, 0, 0, 9]) + Data("00000M2TS".utf8) + Data([0, 0, 0, 2, 0, 0])
+        try list.write(to: disc.appendingPathComponent("BDMV/PLAYLIST/00000.mpls"))
         return disc
     }
 
@@ -226,6 +230,18 @@ final class CommandLineTests: XCTestCase {
             XCTAssertEqual(ran.code, 0, ran.out)
             XCTAssertEqual(ran.json["whole"] as? Bool, true)
         }
+        let playlist = disc.appendingPathComponent("BDMV/PLAYLIST/00000.mpls"), list = try Data(contentsOf: playlist)
+        for (bad, why) in [(Data(), "empty"), (list.prefix(30), "cut short"), (list.dropLast(), "cut short at the end"), (Data(list.map { $0 == 0x30 ? 0x31 : $0 }), "another clip")] {
+            try bad.write(to: playlist)
+            ran = await run("check", disc.path)
+            XCTAssertEqual(ran.code, 3, why)
+        }
+        try FileManager.default.removeItem(at: playlist)
+        ran = await run("check", disc.path)
+        XCTAssertEqual(ran.code, 3, "no playlist")
+        try list.write(to: playlist)
+        ran = await run("check", disc.path)
+        XCTAssertEqual(ran.code, 0, ran.out)
         try Data(count: 192 * 999).write(to: disc.appendingPathComponent("BDMV/STREAM/00000.m2ts"))
         ran = await run("check", disc.path, "--json")
         XCTAssertEqual(ran.code, 3)
