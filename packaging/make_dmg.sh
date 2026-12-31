@@ -130,6 +130,8 @@ for b in "$BIN_DIR"/*.bundle; do
 done
 
 cp "$RUNTIME/bin/ffmpeg" "$RUNTIME/bin/ffprobe" "$RUNTIME/bin/tsMuxeR" "$RES/bin/"
+# The command line. A script has no signature of its own: the app's seals it.
+cp "$PKG/lacquer" "$RES/bin/lacquer"
 chmod 755 "$RES/bin/"*
 # The static tools may link only Apple system libraries. No dylibs ship.
 for t in ffmpeg ffprobe tsMuxeR; do
@@ -203,6 +205,8 @@ done
 sign_code -i "$BUNDLE_ID" "$CONTENTS/MacOS/$EXECUTABLE_NAME"
 sign_code "$APP"
 must codesign --verify --deep --strict --verbose=2 "$APP"
+must plutil -extract 'files2.Resources/bin/lacquer' xml1 -o /dev/null "$CONTENTS/_CodeSignature/CodeResources"
+echo "ok: the command line is sealed by the app's signature"
 if [ "$DEVELOPER_ID" = "1" ]; then
     for f in "$RES/bin/ffmpeg" "$RES/bin/ffprobe" "$RES/bin/tsMuxeR" "$CONTENTS/MacOS/$EXECUTABLE_NAME"; do
         info="$(codesign -dvv "$f" 2>&1)" || die "codesign -dvv $f"

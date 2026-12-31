@@ -39,7 +39,7 @@ enum PlanFix: Equatable, Identifiable {
         case .showExtrasButton: return "Puts the Extras button back on this disc's menu"
         case .useBDMVFolder: return "Changes the output for every disc in the list"
         case .reviewExtras: return "Take some off to make room"
-        case .dropOfflineExtras: return "Takes what isn't connected off this disc for good"
+        case .dropOfflineExtras: return "Takes what isn't connected or can't be read off this disc for good"
         }
     }
 

@@ -2,7 +2,8 @@ import SwiftUI
 import AppKit
 
 /// Entry point. `--headless` runs one encode from the command line (used by
-/// the smoke tests, and handy for scripting); anything else opens the app.
+/// the smoke tests, and handy for scripting), and `--cli` is what the
+/// `lacquer` launcher passes; anything else opens the app.
 @main
 enum Entry {
     static func main() {
@@ -16,24 +17,40 @@ enum Entry {
             return
         }
         #endif
-        if CommandLine.arguments.contains("--headless") {
-            let task = Task {
+        if CommandLine.arguments.dropFirst().first == "--cli" {
+            // The menu's switch in the app's settings isn't this tool's.
+            Features.discMenusOverride = true
+            let task = Task<Void, Never> { @MainActor in
+                exit(await CommandLineTool.installed().run(Array(CommandLine.arguments.dropFirst(2))))
+            }
+            // A disc is finished even if whatever read the progress has gone.
+            signal(SIGPIPE, SIG_IGN)
+            // Closing the terminal stops it too, except under nohup.
+            var hangup = sigaction()
+            sigaction(SIGHUP, nil, &hangup)
+            let signals = [SIGINT, SIGTERM] + (hangup.__sigaction_u.__sa_handler == nil ? [SIGHUP] : [])
+            // Burning is watched from the run loop, which `dispatchMain` doesn't run.
+            withExtendedLifetime(stopOnSignal(task, signals)) { while true { RunLoop.main.run() } }
+        } else if CommandLine.arguments.contains("--headless") {
+            let task = Task<Void, Never> {
                 let code = await HeadlessCLI.run(Array(CommandLine.arguments.dropFirst()))
                 exit(code)
             }
-            // Ctrl-C or kill: cancel the encode so ffmpeg stops and the
-            // partial output is cleaned up, then exit.
-            var sources: [DispatchSourceSignal] = []
-            for sig in [SIGINT, SIGTERM] {
-                signal(sig, SIG_IGN)
-                let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
-                source.setEventHandler { task.cancel() }
-                source.resume()
-                sources.append(source)
-            }
-            withExtendedLifetime(sources) { dispatchMain() }
+            withExtendedLifetime(stopOnSignal(task)) { dispatchMain() }
         } else {
             LacquerApp.main()
+        }
+    }
+
+    /// Ctrl-C or kill: cancel the work so ffmpeg stops and the partial
+    /// output is cleaned up, then exit.
+    private static func stopOnSignal(_ task: Task<Void, Never>, _ signals: [Int32] = [SIGINT, SIGTERM]) -> [DispatchSourceSignal] {
+        signals.map { sig in
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler { task.cancel() }
+            source.resume()
+            return source
         }
     }
 }

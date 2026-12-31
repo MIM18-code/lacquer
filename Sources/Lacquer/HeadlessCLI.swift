@@ -229,7 +229,11 @@ enum HeadlessCLI {
     /// The template in a JSON file, with `base` filling in the fields it
     /// leaves out.
     static func template(fromFile file: URL, over base: MenuTemplate) throws -> MenuTemplate {
-        guard let own = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any],
+        try template(from: Data(contentsOf: file), over: base)
+    }
+
+    static func template(from data: Data, over base: MenuTemplate) throws -> MenuTemplate {
+        guard let own = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(base)) as? [String: Any] else {
             throw CocoaError(.propertyListReadCorrupt)
         }

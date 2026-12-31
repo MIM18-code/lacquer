@@ -20,6 +20,8 @@ struct EncodeRequest: Sendable {
     var extras: [DiscExtra] = []
     /// Names of the extras whose drive isn't connected.
     var offlineExtras: [String] = []
+    /// And of those that can't be read yet.
+    var unreadableExtras: [String] = []
 
     /// Extras that go on the disc: only a menu can reach them, and M2TS
     /// output has room for the film alone.
@@ -43,7 +45,8 @@ struct EncodeRequest: Sendable {
         self.menuTemplate = Features.discMenus ? job.menu : nil
         self.chapters = job.chapters
         self.extras = job.extras
-        self.offlineExtras = job.offlineExtras.map(\.saved.name)
+        self.offlineExtras = job.offlineExtras.filter { !$0.isUnreadable }.map(\.saved.name)
+        self.unreadableExtras = job.offlineExtras.filter(\.isUnreadable).map(\.saved.name)
     }
 
     init(input: URL, info: MediaInfo, settings: EncodeSettings,
@@ -206,6 +209,12 @@ struct EncodePlan: Equatable, Sendable {
             warnings.append(PlanWarning(level: .caution, text:
                 "\(one ? "The extra “\(name)” is" : "\(req.offlineExtras.count) extras are") on a drive that isn't connected, so the disc would be made without \(one ? "it" : "them"). To include \(one ? "it" : "them"), connect the drive and open Lacquer again.",
                 short: one ? "Extra not connected" : "Extras not connected"))
+        }
+        if checksDisc, let name = req.unreadableExtras.first {
+            let one = req.unreadableExtras.count == 1
+            warnings.append(PlanWarning(level: .caution, text:
+                "\(one ? "The extra “\(name)”" : "\(req.unreadableExtras.count) extras") can't be read yet, so the disc would be made without \(one ? "it" : "them"). Once exporting is finished, add \(one ? "it" : "them") again or open Lacquer again.",
+                short: one ? "Extra can't be read" : "Extras can't be read"))
         }
         // A disc's own chapters can outlast its film when the master is replaced by a shorter one.
         let leftOff = (req.chapters ?? []).filter { !DiscChapter.fits($0.time, duration: info.pictureDuration) }.count
@@ -763,7 +772,7 @@ struct EncodePipeline {
 
     /// Everything the disc is made from is where it was and still what it
     /// was, before anything is encoded.
-    private func checkInputs(_ req: EncodeRequest) async throws {
+    func checkInputs(_ req: EncodeRequest) async throws {
         try await checkSource(req.input, was: req.info, name: "“\(req.input.lastPathComponent)”",
                               fix: "Remove the disc and add the file again")
         for extra in req.authoredExtras {

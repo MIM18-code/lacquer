@@ -641,7 +641,7 @@ struct EncodeJob: Identifiable, Equatable, Sendable {
     var chapters: [DiscChapter]?
     /// Bonus films, reached from the menu.
     var extras: [DiscExtra] = []
-    /// Extras left out because their drive isn't connected.
+    /// Extras left out because their drive isn't connected or they can't be read yet.
     var offlineExtras: [OfflineExtra] = []
     var status: JobStatus = .pending
     var stage: EncodeStage = .idle

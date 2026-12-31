@@ -19,7 +19,7 @@ struct ExtrasEditor: View {
                     .padding(.top, 18)
                 }
                 if editable, !job.offlineExtras.isEmpty {
-                    Callout(mark: .caution, text: offlineText(job.offlineExtras.map(\.saved.name))) {
+                    Callout(mark: .caution, text: offlineText(job.offlineExtras)) {
                         Button(PlanFix.dropOfflineExtras.title) { coordinator.apply(.dropOfflineExtras, to: jobID) }
                             .help(PlanFix.dropOfflineExtras.help)
                     }
@@ -53,8 +53,14 @@ struct ExtrasEditor: View {
         }
     }
 
-    private func offlineText(_ names: [String]) -> String {
-        "Not connected: \(names.joined(separator: ", ")). Connect the drive and open Lacquer again to bring \(names.count == 1 ? "it" : "them") back."
+    private func offlineText(_ extras: [OfflineExtra]) -> String {
+        func note(_ isUnreadable: Bool, _ what: String, _ then: String) -> String? {
+            let names = extras.filter { $0.isUnreadable == isUnreadable }.map(\.saved.name)
+            return names.isEmpty ? nil : "\(what): \(names.joined(separator: ", ")). \(then) to bring \(names.count == 1 ? "it" : "them") back."
+        }
+        return [note(false, "Not connected", "Connect the drive and open Lacquer again"),
+                note(true, "Can't be read yet", "Once exporting is finished, open Lacquer again")]
+            .compactMap { $0 }.joined(separator: "\n")
     }
 
     private func empty(_ job: EncodeJob) -> some View {

@@ -16,7 +16,8 @@ enum Notifier {
 
     /// Asks once per launch, the first time a queue starts.
     static func requestAuthorizationIfNeeded() {
-        guard isAvailable, !askedForPermission else { return }
+        // Not from the command line, which has no app to answer for.
+        guard isAvailable, NSApp != nil, !askedForPermission else { return }
         askedForPermission = true
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }

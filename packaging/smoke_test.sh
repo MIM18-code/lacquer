@@ -1,6 +1,7 @@
 #!/bin/bash
 # Exercise a bundled tool set end to end: decode/encode paths the app uses,
-# the HDR tone-map chain, and a Blu-ray mux with tsMuxeR.
+# the HDR tone-map chain, and a Blu-ray mux with tsMuxeR. Inside an app, its
+# command line too.
 # Usage: smoke_test.sh <dir containing ffmpeg, ffprobe, tsMuxeR>
 set -euo pipefail
 BIN="${1:?usage: smoke_test.sh <bin dir>}"
@@ -58,4 +59,17 @@ META
 "$TSMUXER" "$T/mux.meta" "$T/out.m2ts" >/dev/null
 [ -s "$T/out.m2ts" ] || { echo "FAIL: tsMuxeR produced no m2ts" >&2; exit 1; }
 echo "ok: tsMuxeR m2ts ($(stat -f %z "$T/out.m2ts") bytes)"
+
+# 6. The command line, through a symlink and from another folder
+if [ -e "$BIN/lacquer" ]; then
+    mkdir "$T/path" "$T/elsewhere"
+    ln -s "$(cd "$BIN" && pwd)/lacquer" "$T/path/first"
+    ln -s first "$T/path/lacquer"
+    lacquer() { (cd "$T/elsewhere" && "$T/path/lacquer" "$@"); }
+    lacquer commands --json | plutil -extract commands.0.name raw -o /dev/null - || { echo "FAIL: lacquer commands --json" >&2; exit 1; }
+    code=0; lacquer no-such-command 2>/dev/null || code=$?
+    expect "$code" 2 "lacquer turns down a command it doesn't have"
+    lacquer plan "$T/prores.mov" --json | plutil -extract discs.0.canMake raw - > "$T/plan" || { echo "FAIL: lacquer plan" >&2; exit 1; }
+    expect "$(cat "$T/plan")" true "lacquer plan, with the bundled tools"
+fi
 echo "smoke test passed"

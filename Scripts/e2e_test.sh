@@ -393,10 +393,42 @@ refusals() {
     check "extras left out of an M2TS, and said so" "$(yes_if has_text 'the extras are left off')" "yes"
 }
 
+command_line() {
+    echo "== the command line: make, check, image"
+    film "$FX/feature.mp4" 4
+    film "$FX/trailer.mp4" 2 640x360 25 700
+    subtitles "$FX/feature.srt"
+    cli() { local code=0; "$BIN" --cli "$@" > "$RUN" 2> "$RUN.err" || code=$?; echo "$code"; }
+    json() { python3 -c 'import json, sys; print(eval("d" + sys.argv[2], {"d": json.load(open(sys.argv[1]))}))' "$RUN" "$1"; }
+    local iso folder clip
+    cat > "$FX/discs.json" <<JSON
+[{"input": "$FX/feature.mp4", "mode": "iso", "menu": "poster", "srt": "$FX/feature.srt", "chapters": "0:01,0:02",
+  "extra": ["$FX/trailer.mp4=The Trailer"]}, {"input": "$FX/trailer.mp4"}]
+JSON
+    check "make, a disc of each kind" "$(cli make --discs "$FX/discs.json" --one-pass --output-dir "$OUT" --json)" "0"
+    iso="$(json '["discs"][0]["output"]')"; folder="$(json '["discs"][1]["output"]')"
+    check "the image" "$(clips "$(mount_iso "$iso")")" "00000 00001 01000 01001"
+    check "the folder" "$(clips "$folder")" "00000"
+    check "check passes the image" "$(cli check "$iso" --json) $(json '["whole"]')" "0 True"
+    check "check passes the folder" "$(cli check "$folder")" "0"
+    check "image from the folder" "$(cli image "$folder" --output "$OUT/again.iso")" "0"
+    check "image won't replace it" "$(cli image "$folder" --output "$OUT/again.iso")" "4"
+    check "image replaces it with --force" "$(cli image "$folder" --output "$OUT/again.iso" --force) $(cli check "$OUT/again.iso")" "0 0"
+    check "check passes a folder with a menu and an extra" "$(cli check "$(mount_iso "$iso")")" "0"
+    mv "$folder/BDMV/PLAYLIST/00000.mpls" "$FX/"
+    check "check finds the playlist gone" "$(cli check "$folder")" "3"
+    mv "$FX/00000.mpls" "$folder/BDMV/PLAYLIST/"
+    clip="$folder/BDMV/STREAM/00000.m2ts"
+    python3 -c 'import os, sys; os.truncate(sys.argv[1], os.path.getsize(sys.argv[1]) - 6144)' "$clip"
+    check "check finds a clip cut short" "$(cli check "$folder" --json) $(json '["whole"]')" "3 False"
+    check "menu preview" "$(cli menu preview "$FX/feature.mp4" --menu marquee --output-dir "$OUT/menu" --json) $(json '["pages"][0]["buttons"][0]["does"]')" "0 play"
+    check "no menu picture replaced" "$(cli menu preview "$FX/feature.mp4" --output-dir "$OUT/menu")" "4"
+}
+
 # ---- Run them side by side, longest first, and print each in one piece.
 
 ALL="style_fullFrame style_titleCard style_typographic many_chapters extras_iso extras_folder extras_designed extras_hdr_surround
-     demo_menu moving_menu odd_sources mono_iso interlaced_folder sync quoted_name_iso hdr_m2ts refusals"
+     demo_menu moving_menu odd_sources mono_iso interlaced_folder sync quoted_name_iso hdr_m2ts command_line refusals"
 CASES="${*:-$ALL}"
 # Rebuild when missing or older than its source, so a stale binary can't test old logic.
 [ -x "$MENU_CHECK" ] && [ "$MENU_CHECK" -nt Scripts/menu-check/menu_check.c ] || Scripts/menu-check/build.sh >/dev/null 2>&1 || true

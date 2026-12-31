@@ -1005,12 +1005,13 @@ final class EncodeCoordinator: ObservableObject {
     private struct LeftBehind {
         static let title = "Some files weren't restored"
         var offlineSubtitles: [String] = [], lostSubtitles: [String] = []
-        var offlineExtras: [String] = [], lostExtras: [String] = []
+        var offlineExtras: [String] = [], unreadableExtras: [String] = [], lostExtras: [String] = []
 
         mutating func add(_ other: LeftBehind) {
             offlineSubtitles += other.offlineSubtitles
             lostSubtitles += other.lostSubtitles
             offlineExtras += other.offlineExtras
+            unreadableExtras += other.unreadableExtras
             lostExtras += other.lostExtras
         }
 
@@ -1027,11 +1028,15 @@ final class EncodeCoordinator: ObservableObject {
                        "These extras couldn't be found and were taken off their discs")
                 + note(offlineExtras, "This extra is on a drive that isn't connected", "These extras are on a drive that isn't connected",
                        " Connect the drive and open Lacquer again to bring \(it) back.")
+                + note(unreadableExtras, "This extra can't be read yet", "These extras can't be read yet",
+                       " \(unreadableExtras.count == 1 ? "It may still be exporting. It's" : "They may still be exporting. They're") kept with the disc. "
+                           + "Once exporting is finished, add \(unreadableExtras.count == 1 ? "it" : "them") again or open Lacquer again.")
         }
     }
 
     /// Puts the saved choices back on a freshly probed disc. An extra on a
-    /// drive that isn't connected is kept with the disc for next time.
+    /// drive that isn't connected, or that can't be read yet, is kept with the
+    /// disc for next time.
     private func restore(_ entry: SavedJob, to job: inout EncodeJob, ffprobe: URL) async -> LeftBehind {
         let master = job.inputURL.lastPathComponent
         func name(_ url: URL) -> String { "\(url.lastPathComponent) (on \(master))" }
@@ -1050,6 +1055,9 @@ final class EncodeCoordinator: ObservableObject {
                 left.offlineExtras.append(name(url))
             } else if let info = try? await MediaProbe(ffprobe: ffprobe).probe(url) {
                 job.extras.append(extra.restored(with: info))
+            } else if FileManager.default.fileExists(atPath: url.path) {
+                job.offlineExtras.append(OfflineExtra(saved: extra, after: job.extras.map(\.id), isUnreadable: true))
+                left.unreadableExtras.append(name(url))
             } else {
                 left.lostExtras.append(name(url))
             }
